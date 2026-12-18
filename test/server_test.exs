@@ -3,6 +3,7 @@ defmodule Tmex.ServerTest do
   @moduletag :tmux
 
   alias Tmex.Server
+  alias Tmex.Transport.Cmd
 
   test "owned server: private dir, identity, cleanup on stop" do
     {:ok, server} = Server.start_link(mode: :owned)
@@ -16,13 +17,13 @@ defmodule Tmex.ServerTest do
     assert Bitwise.band(File.stat!(info.dir).mode, 0o777) == 0o700
 
     assert {:ok, out} =
-             Tmex.Transport.Cmd.run(info, [["show-options", "-sv", "@tmex_owner"]])
+             Cmd.run(info, [["show-options", "-sv", "@tmex_owner"]])
 
     assert String.trim(out) == info.owner
 
     :ok = Server.stop(server)
     refute File.exists?(info.dir)
-    assert {:error, :no_server} = Tmex.Transport.Cmd.run(info, [~W(display-message -p #{pid})])
+    assert {:error, :no_server} = Cmd.run(info, [~W(display-message -p #{pid})])
   end
 
   @tag capture_log: true
@@ -39,7 +40,7 @@ defmodule Tmex.ServerTest do
     assert_receive {:info, info}, 5_000
     Process.exit(owner, :kill)
     Process.sleep(1_500)
-    assert {:error, _} = Tmex.Transport.Cmd.run(info, [~W(display-message -p #{pid})])
+    assert {:error, _} = Cmd.run(info, [~W(display-message -p #{pid})])
   end
 
   test "detached server outlives its process; kill_server checks owner" do
@@ -58,20 +59,20 @@ defmodule Tmex.ServerTest do
              GenServer.start(Server, mode: :detached, dir: dir, socket_name: "tmex_detached_test")
 
     GenServer.stop(s)
-    assert {:ok, _} = Tmex.Transport.Cmd.run(info, [~W(display-message -p #{pid})])
+    assert {:ok, _} = Cmd.run(info, [~W(display-message -p #{pid})])
 
     # Re-adopting is out of scope for v0.1; check the owner guard directly.
     {spid, start} = info.identity
     cond = "\#{&&:\#{==:\#{pid}:\#{start_time},#{spid}:#{start}},\#{==:\#{@tmex_owner},wrong}}"
-    assert {:ok, ""} = Tmex.Transport.Cmd.run(info, [["if-shell", "-F", cond, "kill-server"]])
-    assert {:ok, _} = Tmex.Transport.Cmd.run(info, [~W(display-message -p #{pid})])
+    assert {:ok, ""} = Cmd.run(info, [["if-shell", "-F", cond, "kill-server"]])
+    assert {:ok, _} = Cmd.run(info, [~W(display-message -p #{pid})])
 
     cond =
       "\#{&&:\#{==:\#{pid}:\#{start_time},#{spid}:#{start}},\#{==:\#{@tmex_owner},#{info.owner}}}"
 
-    assert {:ok, _} = Tmex.Transport.Cmd.run(info, [["if-shell", "-F", cond, "kill-server"]])
+    assert {:ok, _} = Cmd.run(info, [["if-shell", "-F", cond, "kill-server"]])
     Process.sleep(200)
-    assert {:error, :no_server} = Tmex.Transport.Cmd.run(info, [~W(display-message -p #{pid})])
+    assert {:error, :no_server} = Cmd.run(info, [~W(display-message -p #{pid})])
   end
 
   test "detached kill_server" do
@@ -81,7 +82,7 @@ defmodule Tmex.ServerTest do
     info = Server.info(s)
     assert :ok = Server.kill_server(s)
     Process.sleep(200)
-    assert {:error, :no_server} = Tmex.Transport.Cmd.run(info, [~W(display-message -p #{pid})])
+    assert {:error, :no_server} = Cmd.run(info, [~W(display-message -p #{pid})])
   end
 
   test "server environment is minimal" do
@@ -90,7 +91,7 @@ defmodule Tmex.ServerTest do
     on_exit(fn -> System.delete_env("TMEX_LEAK_CHECK") end)
     {:ok, s} = Server.start_link(mode: :owned)
     info = Server.info(s)
-    {:ok, out} = Tmex.Transport.Cmd.run(info, [~w(show-environment -g)])
+    {:ok, out} = Cmd.run(info, [~w(show-environment -g)])
     refute out =~ "TMEX_LEAK_CHECK"
     refute out =~ ~r/^EDITOR=/m
     refute out =~ ~r/^TMUX=/m

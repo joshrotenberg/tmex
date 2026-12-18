@@ -1,7 +1,8 @@
 defmodule Tmex.PaneTest do
   use Tmex.Case, async: true
 
-  alias Tmex.{Pane, Screen, PaneState}
+  alias Tmex.{Pane, PaneState, Screen}
+  alias Tmex.Transport.Cmd
 
   describe "spawn/3" do
     test "program is the pane's own process, with env, cwd and size", %{server: s, tmp: tmp} do
@@ -84,7 +85,7 @@ defmodule Tmex.PaneTest do
     test "no buffers are left behind", %{server: s, tmp: tmp} do
       {pane, _out} = spawn_echo(s, tmp, ["--bracketed"])
       assert :ok = Tmex.paste(pane, "abc")
-      {:ok, out} = Tmex.Transport.Cmd.run(pane, [~w(list-buffers)])
+      {:ok, out} = Cmd.run(pane, [~w(list-buffers)])
       assert out == ""
       assert Path.wildcard(Path.join(Path.dirname(pane.socket), "tmex-*")) == []
     end
@@ -118,7 +119,7 @@ defmodule Tmex.PaneTest do
 
     test "refused in copy mode", %{server: s, tmp: tmp} do
       {pane, out} = spawn_echo(s, tmp)
-      {:ok, _} = Tmex.Transport.Cmd.run(pane, [["copy-mode", "-t", pane.id]])
+      {:ok, _} = Cmd.run(pane, [["copy-mode", "-t", pane.id]])
       assert {:error, :not_sent, :in_mode} = Tmex.keys(pane, [:enter])
       assert {:error, :not_sent, :in_mode} = Tmex.paste(pane, "x")
       {:ok, %PaneState{in_mode?: true}} = Tmex.state(pane)
@@ -130,7 +131,7 @@ defmodule Tmex.PaneTest do
       {pane, _out} = spawn_echo(s, tmp)
 
       {:ok, _} =
-        Tmex.Transport.Cmd.run(pane, [
+        Cmd.run(pane, [
           ["set-option", "-w", "-t", pane.id, "synchronize-panes", "on"]
         ])
 
