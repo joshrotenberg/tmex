@@ -16,7 +16,7 @@ defmodule Tmex.Server do
       owner token.
 
   Every server gets an empty config (`-f /dev/null`) and the minimal
-  environment from `Tmex.Env`. Its identity `\#{pid}:\#{start_time}` is read
+  environment (HOME, LANG, LC_*, PATH and a few more). Its identity `\#{pid}:\#{start_time}` is read
   once and stored on every pane handle.
 
   ## Options

@@ -3,7 +3,18 @@
 A tmux client for Elixir that is safe to drive from programs: private servers,
 id-based handles, guarded input, and explicit outcomes.
 
-> Status: v0.1 in progress. This README is the spec for v0.1. See [docs/design.md](docs/design.md). Requires Elixir 1.18+ (forcola's floor) and tmux 3.5a+.
+> Status: v0.1, early. Design notes in [docs/design.md](docs/design.md).
+> Requires Elixir 1.18+ and tmux 3.5a+ on macOS or Linux.
+
+## Installation
+
+```elixir
+def deps do
+  [
+    {:tmex, "~> 0.1"}
+  ]
+end
+```
 
 tmex knows nothing about the programs running in its panes. Drivers for
 specific TUIs (Claude Code, Codex, and others) live in a separate package
@@ -107,4 +118,4 @@ Version-dependent behaviour is detected from the running server.
 
 ## License
 
-TBD.
+MIT. See [LICENSE](https://github.com/joshrotenberg/tmex/blob/main/LICENSE).
