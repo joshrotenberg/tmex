@@ -7,6 +7,7 @@ defmodule Tmex.MixProject do
   def project do
     [
       app: :tmex,
+      name: "Tmex",
       version: @version,
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
@@ -17,8 +18,14 @@ defmodule Tmex.MixProject do
       homepage_url: @source_url,
       package: package(),
       docs: docs(),
-      deps: deps()
+      deps: deps(),
+      aliases: aliases(),
+      dialyzer: [plt_file: {:no_warn, "_build/dev/dialyxir_#{System.otp_release()}.plt"}]
     ]
+  end
+
+  def cli do
+    [preferred_envs: [quality: :test]]
   end
 
   def application do
@@ -34,15 +41,35 @@ defmodule Tmex.MixProject do
   defp deps do
     [
       {:forcola, "~> 0.13"},
-      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false},
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
+    ]
+  end
+
+  defp aliases do
+    [
+      quality: [
+        "hex.audit",
+        "deps.unlock --check-unused",
+        "format --check-formatted",
+        "compile --warnings-as-errors",
+        "credo --strict",
+        "test --warnings-as-errors"
+      ],
+      "quality.types": ["dialyzer"]
     ]
   end
 
   defp package do
     [
       licenses: ["MIT"],
-      links: %{"GitHub" => @source_url},
-      files: ~w(lib .formatter.exs mix.exs README.md CHANGELOG.md LICENSE docs/design.md)
+      links: %{
+        "GitHub" => @source_url,
+        "Changelog" => "#{@source_url}/blob/main/CHANGELOG.md",
+        "Docs" => "https://hexdocs.pm/tmex"
+      },
+      files: ~w(lib .formatter.exs mix.exs README.md LICENSE CHANGELOG.md)
     ]
   end
 
@@ -51,7 +78,8 @@ defmodule Tmex.MixProject do
       main: "readme",
       source_url: @source_url,
       source_ref: "v#{@version}",
-      extras: ["README.md", "CHANGELOG.md", "docs/design.md"]
+      extras: ["README.md" | Path.wildcard("guides/**/*.md")] ++ ["CHANGELOG.md"],
+      groups_for_extras: [Guides: ~r{^guides/}]
     ]
   end
 end

@@ -7,3 +7,5 @@ erl_crash.dump
 *.ez
 tmex-*.tar
 /tmp/
+.claude/settings.local.json
+.claude/worktrees/
