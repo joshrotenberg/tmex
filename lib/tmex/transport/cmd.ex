@@ -6,7 +6,7 @@ defmodule Tmex.Transport.Cmd do
   running after the caller has given up. Every invocation passes `-u`,
   `-S <socket>` and `-f /dev/null`; once the server exists, `-N` as well,
   so a client can never start a server by accident. The client gets the
-  minimal environment from `Tmex.Env`.
+  minimal environment (HOME, LANG, LC_*, PATH and a few more).
 
   Commands are given as a list of argument lists and joined with `;`.
   Arguments are validated before any process starts: no NUL bytes, and a
@@ -31,7 +31,7 @@ defmodule Tmex.Transport.Cmd do
   `{:invalid, term}`. `{:invalid, _}` and `{:spawn, _}` mean tmux never ran.
 
   Options: `:timeout_ms` (default #{@default_timeout_ms}), `:start_server`
-  (omit `-N`, default `false`), `:env` (default `Tmex.Env.minimal/0`).
+  (omit `-N`, default `false`), `:env` (default: the minimal environment).
   """
   @spec raw(conn(), [[String.t()]], keyword()) :: {:ok, raw()} | {:error, Error.reason()}
   def raw(conn, commands, opts \\ []) do

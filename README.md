@@ -118,4 +118,4 @@ Version-dependent behaviour is detected from the running server.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/joshrotenberg/tmex/blob/main/LICENSE).
