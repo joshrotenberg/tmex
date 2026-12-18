@@ -16,8 +16,8 @@ Status: draft for review, 2026-12-18. Source for every rule below:
 
 | Layer | Module | Responsibility | Notes |
 | --- | --- | --- | --- |
-| Transport | `Tmex.Transport.Cmd` | Run one tmux command with a deadline; stdout, stderr, exit | v0.1 |
-| Transport | `Tmex.Control` | One control-mode client: FIFO callers, notifications | later (T2.2) |
+| Transport | `Tmex.Transport.Cmd` | Run one tmux command with a deadline; stdout, stderr, exit (`Forcola.run/2`) | v0.1 |
+| Transport | `Tmex.Control` | One control-mode client: FIFO callers, notifications (`Forcola.Duplex`) | later (T2.2) |
 | Server | `Tmex.Server` | Socket, config, environment, identity, ownership, cleanup | GenServer, v0.1 |
 | Queries | `Tmex.Format` | Build `-F` formats with random record markers; parse records | v0.1 (T4.3) |
 | Handles | `Tmex.Pane`, `Tmex.Session` | Structs carrying ids plus server identity and pane pid | v0.1 (T5.3) |
@@ -34,7 +34,7 @@ Two ownership modes, chosen at start:
 
 | Mode | How | Panes outlive the BEAM? | Use |
 | --- | --- | --- | --- |
-| `:owned` | `tmux -S <dir>/server -f /dev/null -D` as a Port child in a new 0700 dir; stop by signalling the child | No | tests, short-lived tools (T3.4) |
+| `:owned` | `tmux -S <dir>/server -f /dev/null -D` as a `Forcola.Daemon` child in a new 0700 dir; stop by signalling the child | No | tests, short-lived tools (T3.4) |
 | `:detached` | `start-server ; set-option -s exit-empty off`, private `-S` socket, owner token in a server option | Yes | agents a person may attach to or take over |
 
 Watch and take-over need `:detached`, so it is the default for drivers;
@@ -72,7 +72,7 @@ if-shell -F '#{&&:#{==:#{pid}:#{start_time},<srv>},<extra>}' 'display-message -p
 
 - The `ok` line separates a refused guard from an empty result (T5.5).
 - Only `[A-Za-z0-9%-]` words go inside the guarded command. Text never
-  does; it travels by `load-buffer -` (T5.5, T6.2).
+  does; it travels by `load-buffer` from a temp file (T5.5, T6.2).
 - `<extra>` adds `#{pane_synchronized}` for keys and `#{pane_in_mode}` when
   the caller asks to refuse in copy mode (T7.2, T7.4).
 
@@ -101,7 +101,7 @@ if-shell -F '#{&&:#{==:#{pid}:#{start_time},<srv>},<extra>}' 'display-message -p
 ## Input
 
 - `paste/3`: sanitize (CRLF and CR to LF; reject bytes below 0x20 except LF
-  and tab, and 0x7f), `load-buffer -b <unique> -` on stdin, then guarded
+  and tab, and 0x7f), `load-buffer -b <unique> <0600 temp file>`, then guarded
   `paste-buffer -p -r -d -b <buf> -t %N`; `delete-buffer` if the paste fails
   (T6.2, T6.3).
 - Pane whose foreground is a shell: paste with no flags (stale 2004 mode, T6.2).
@@ -109,8 +109,8 @@ if-shell -F '#{&&:#{==:#{pid}:#{start_time},<srv>},<extra>}' 'display-message -p
   text is refused while the caller says a menu is showing (T7, T7.1).
 - Outcomes: `:ok`, `{:error, :not_sent, r}`, `{:error, :failed, r}`,
   `{:error, :indeterminate, r}`. Never retried by tmex (T6.6, T12).
-- Optional per-pane lock in a `Registry`, held by a caller across check,
-  paste, pause and Enter (T10.4).
+- `Tmex.Lock`: per-pane send lock held by a caller across check, paste,
+  pause and Enter; in-process, with `Forcola.Lock` for other OS processes (T10.4).
 
 ## Output and waiting
 
@@ -156,19 +156,38 @@ Classify stderr with both ends anchored (T3.6):
 
 ## tmux versions
 
-Develop on the local version (assumed 3.8a, macOS). Then add conditionals
-for popular recent releases and set a floor. Detection uses `list-commands`
+Floor 3.5a. Develop on 3.8a (macOS); CI matrix 3.5a, 3.7c, 3.8.
+Detection uses `list-commands`
 usage text and probes, not `tmux -V` (T15). Known branches to plan for:
 `pane_pid` after exit (stale before 3.8), paste sanitizing from 3.7,
 `capture-pane -M` from 3.7, JSON `window_layout` on 3.8.
 
-## Open questions
+## Decisions (Josh, 2026-12-18, PR #1)
 
-1. Floor: 3.5a (clj-tmux's floor), or 3.4 (what varo and the November work ran on)?
-2. Port vs. a small helper for writing stdin while reading output on
-   `load-buffer -`: Elixir ports cannot half-close stdin, so `load-buffer -`
-   may need `:os.cmd`-style file loading from a 0600 temp file instead.
-3. Per-pane send lock: in tmex, or left to the driver package?
-4. Should tmex attach to servers it did not start (a person's own tmux), or
-   stay private-server only in v0.1?
+1. tmux floor: 3.5a. Develop on 3.8a; test matrix 3.5a, 3.7c, 3.8.
+2. `load-buffer`: load from a 0600 temp file (`load-buffer -b <buf> <path>`),
+   deleted after the call. No stdin half-close needed.
+3. Per-pane send lock: in tmex (`Tmex.Lock`), since it is useful beyond agent drivers.
+4. v0.1 talks only to private servers that tmex started.
 5. Name: `tmex` for now.
+
+## forcola
+
+[forcola](https://github.com/joshrotenberg/forcola) (0.13, hex) runs OS
+processes under a Rust shim that kills the whole process group on timeout or
+BEAM death. It maps onto tmex as follows:
+
+| tmex need | forcola piece | Fit |
+| --- | --- | --- |
+| Subprocess transport with a deadline; a timed-out client must not keep running (T2.1) | `Forcola.run/2` (mandatory `:timeout_ms`, group kill) | Good. Plain ports only close pipes on timeout. Cost per call vs. `System.cmd` to be measured, since tmux calls are about 5 ms. |
+| `:owned` server, `tmux -D` as a child that dies with its owner (T3.4) | `Forcola.Daemon` under the server's supervisor | Good: BEAM death closes the protocol pipe and the shim kills the server's group. |
+| Control-mode client `tmux -C`: commands in, LF-split lines out; closing stdin detaches (T2.2) | `Forcola.Duplex` (`send_line/3`, `send_eof/2`, pull or message delivery) | Likely good for `Tmex.Control` later. Check that lines are bytes split on LF only, with bare CR kept. |
+| Per-pane send lock across OS processes (T10.4) | `Forcola.Lock` (fcntl, held by the shim) | Good as the cross-process layer under `Tmex.Lock`; an in-process lock covers one BEAM. |
+| `load-buffer -` with text on stdin | `Forcola.run/2` closes the child's stdin at spawn | Not covered; the temp-file load (decision 2) is used instead. |
+
+Detached servers (`:detached` mode) must outlive the BEAM, so they are
+started with a plain run of `start-server`, not as a forcola daemon.
+
+Proposal: make forcola a required dependency. tmex is POSIX-only like
+forcola, and forcola's precompiled shims cover macOS and Linux (arm64 and
+x86-64), so it costs no toolchain.

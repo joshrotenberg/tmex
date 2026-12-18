@@ -26,7 +26,7 @@ makes the safe path the default.
 | Validate before dispatch | Bad arguments are rejected before any tmux process starts, so "nothing was sent" is provable. |
 | Return outcomes, never retry | Writes return `:ok`, `{:error, :not_sent, reason}`, `{:error, :failed, reason}` or `{:error, :indeterminate, reason}`. |
 | Private server, empty config | Servers tmex starts use their own socket and `-f /dev/null`. A person's tmux and plugins are never touched. |
-| Text never enters argv | Text goes through `load-buffer -` on stdin and a bracketed `paste-buffer`. |
+| Text never enters argv | Text goes through `load-buffer` from a 0600 temp file and a bracketed `paste-buffer`. |
 | Capabilities from the server | Features are probed with `list-commands`, not inferred from version numbers. |
 
 ## Usage (target API)
@@ -75,6 +75,12 @@ Tmex.attach_command(pane)
 6. `clients/1` and the writable-client check.
 7. `kill/1` guarded by server identity; dead-pane exit status with the short re-list for late statuses.
 
+8. `Tmex.Lock`: per-pane send lock across check, paste and Enter.
+
+v0.1 talks only to private servers tmex started. Processes run under
+[forcola](https://github.com/joshrotenberg/forcola), so a timed-out tmux
+client or an owned server never outlives its caller.
+
 Later: a control-mode client (`Tmex.Control`) for output notifications and
 cheap queries, `wait-for`, format subscriptions, record and replay fixtures,
 attaching to servers tmex did not start.
@@ -88,8 +94,7 @@ attaching to servers tmex did not start.
 
 ## tmux versions
 
-Developed against tmux 3.8a on macOS. A support floor and the tested matrix
-(likely 3.5a, 3.7c, 3.8) will be set after the first round of version checks.
+Floor 3.5a. Developed against 3.8a on macOS; tested on 3.5a, 3.7c and 3.8.
 Version-dependent behaviour is detected from the running server.
 
 ## Prior art
