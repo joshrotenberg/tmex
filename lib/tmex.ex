@@ -218,6 +218,71 @@ defmodule Tmex do
     end
   end
 
+  ## Panes
+
+  @doc """
+  List handles for the panes tmex spawned on `server`, oldest first.
+
+  Panes without the `@tmex_pid` that `spawn/3` records (created some other
+  way) are left out. Use it to get handles back after adopting a
+  `:detached` server (see `Tmex.Server`). A pane whose program exited is
+  still listed while it remains on the server; `state/1` tells.
+
+  Returns `{:error, :server_changed}` if the server on the socket is not the
+  one `server` identified at start.
+
+  Options: `:timeout_ms` (default 5000).
+  """
+  @spec panes(GenServer.server() | Server.Info.t(), keyword()) ::
+          {:ok, [Pane.t()]} | {:error, term()}
+  def panes(server, opts \\ [])
+
+  def panes(%Server.Info{} = info, opts) do
+    conn = %{tmux: info.tmux, socket: info.socket}
+    f = Format.new(~w(pid start_time pane_id session_name @tmex_pid))
+    cmd = ["list-panes", "-a", "-F", f.format]
+
+    case Cmd.run(conn, [cmd], timeout_ms: Keyword.get(opts, :timeout_ms, 5_000)) do
+      {:ok, out} ->
+        with {:ok, recs} <- Format.parse(f, out), do: to_panes(info, recs)
+
+      {:error, :no_target} ->
+        {:ok, []}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  def panes(server, opts), do: panes(Server.info(server), opts)
+
+  defp to_panes(info, recs) do
+    {spid, start} = info.identity
+
+    if Enum.all?(recs, &(&1["pid"] == spid and &1["start_time"] == start)) do
+      panes =
+        for rec <- recs,
+            Pane.valid_id?(rec["pane_id"]),
+            {pid, ""} <- [Integer.parse(rec["@tmex_pid"])],
+            pid > 0 do
+          %Pane{
+            id: rec["pane_id"],
+            pid: pid,
+            server: info.identity,
+            socket: info.socket,
+            tmux: info.tmux,
+            session: rec["session_name"]
+          }
+        end
+
+      {:ok, Enum.sort_by(panes, &pane_number/1)}
+    else
+      {:error, :server_changed}
+    end
+  end
+
+  defp pane_number(%Pane{id: "%" <> n}), do: String.to_integer(n)
+
   ## Input
 
   @doc """

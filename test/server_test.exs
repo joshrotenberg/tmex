@@ -75,6 +75,80 @@ defmodule Tmex.ServerTest do
     assert {:error, :no_server} = Cmd.run(info, [~W(display-message -p #{pid})])
   end
 
+  describe "adopting a detached server" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "tmex-ad-" <> Base.encode16(:crypto.strong_rand_bytes(3)))
+      on_exit(fn -> File.rm_rf(dir) end)
+      Process.flag(:trap_exit, true)
+      %{dir: dir, opts: [mode: :detached, dir: dir, socket_name: "adopt", owner: "tok-1"]}
+    end
+
+    test "a new process adopts the server and drives the same pane", %{opts: opts} do
+      {:ok, s1} = Server.start_link(opts)
+      info1 = Server.info(s1)
+      on_exit(fn -> Cmd.run(info1, [~w(kill-server)]) end)
+
+      {:ok, pane} =
+        Tmex.spawn(s1, ["sh", "-c", "echo READY; read x; echo got=$x; sleep 30"],
+          cwd: System.tmp_dir!()
+        )
+
+      {:ok, _} = Tmex.Wait.until(pane, &has?(&1, "READY"))
+      GenServer.stop(s1)
+
+      {:ok, s2} = Server.start_link([adopt: true] ++ opts)
+      info2 = Server.info(s2)
+      assert info2.identity == info1.identity
+      assert info2.owner == "tok-1"
+
+      assert {:ok, [^pane]} = Tmex.panes(s2)
+      assert :ok = Tmex.paste(pane, "hello", bracketed: false)
+      assert :ok = Tmex.keys(pane, [:enter])
+      assert {:ok, _} = Tmex.Wait.until(pane, &has?(&1, "got=hello"))
+    end
+
+    test "wrong owner token is refused and the token is kept", %{opts: opts} do
+      {:ok, s1} = Server.start_link(opts)
+      info = Server.info(s1)
+      on_exit(fn -> Cmd.run(info, [~w(kill-server)]) end)
+      GenServer.stop(s1)
+
+      assert {:error, :not_owner} =
+               GenServer.start(Server, Keyword.merge(opts, adopt: true, owner: "tok-2"))
+
+      assert {:ok, "tok-1\n"} = Cmd.run(info, [["show-options", "-sv", "@tmex_owner"]])
+    end
+
+    test "no running server", %{opts: opts, dir: dir} do
+      assert {:error, {:no_server, socket}} = GenServer.start(Server, [adopt: true] ++ opts)
+      assert socket == Path.join(dir, "adopt.sock")
+
+      {:ok, s} = Server.start_link([adopt: :or_start] ++ opts)
+      assert Server.info(s).owner == "tok-1"
+      assert {:ok, []} = Tmex.panes(s)
+      assert :ok = Server.kill_server(s)
+    end
+
+    test "adopting needs an owner token and detached mode", %{opts: opts} do
+      assert {:error, :owner_required} =
+               GenServer.start(Server, Keyword.delete([adopt: true] ++ opts, :owner))
+
+      assert {:error, {:bad_adopt, :owned, true}} =
+               GenServer.start(Server, mode: :owned, adopt: true, owner: "x")
+    end
+  end
+
+  test "panes/2 skips panes tmex did not spawn" do
+    {:ok, s} = Server.start_link(mode: :owned)
+    info = Server.info(s)
+    {:ok, pane} = Tmex.spawn(s, ["sleep", "30"])
+    {:ok, _} = Cmd.run(info, [~w(new-session -d -s other -- sleep 30)])
+    assert {:ok, [^pane]} = Tmex.panes(s)
+    Server.stop(s)
+  end
+
+  defp has?(screen, text), do: Enum.any?(screen.rows, &String.contains?(&1, text))
+
   test "detached kill_server" do
     dir = Path.join(System.tmp_dir!(), "tmex-dk-" <> Base.encode16(:crypto.strong_rand_bytes(3)))
     on_exit(fn -> File.rm_rf(dir) end)

@@ -13,7 +13,8 @@ defmodule Tmex.Server do
       private socket in a 0700 directory. The server outlives this process
       and the BEAM, so a person can attach or take over. Stopping this
       process leaves it running; `kill_server/1` stops it after checking the
-      owner token.
+      owner token. A new process can adopt it later with `:adopt`, for
+      example after a BEAM restart.
 
   Every server gets an empty config (`-f /dev/null`) and the minimal
   environment (HOME, LANG, LC_*, PATH and a few more). Its identity `\#{pid}:\#{start_time}` is read
@@ -30,7 +31,24 @@ defmodule Tmex.Server do
       `System.tmp_dir!/0`); for `:detached`, the socket directory (default
       `<tmp>/tmex-<user>`).
     * `:tmux` - path to the tmux binary (default: found on `PATH`).
-    * `:owner` - owner token for `:detached` (default: random).
+    * `:owner` - owner token for `:detached` (default: random). To adopt
+      the server later, pass a token you keep, since adopting checks it.
+    * `:adopt` - for `:detached` only: `false` (default) refuses a socket
+      with a running server; `true` adopts the running server if its
+      `@tmex_owner` equals `:owner`, and fails with `{:no_server, socket}`
+      when none is running; `:or_start` adopts a running server or starts
+      one. Adopting requires `:owner`. Use `Tmex.panes/2` afterwards to get
+      handles for the panes tmex spawned there.
+
+  ## Adopting a detached server
+
+      {:ok, s} = Tmex.Server.start_link(mode: :detached, name: :agents, owner: token)
+      {:ok, pane} = Tmex.spawn(s, ["claude"])
+      # ... the BEAM restarts ...
+      {:ok, s} =
+        Tmex.Server.start_link(mode: :detached, name: :agents, owner: token, adopt: true)
+
+      {:ok, [^pane]} = Tmex.panes(s)
   """
 
   use GenServer
@@ -88,7 +106,8 @@ defmodule Tmex.Server do
     mode = Keyword.get(opts, :mode, :owned)
 
     with {:ok, tmux} <- find_tmux(opts),
-         {:ok, size} <- check_size(Keyword.get(opts, :size, @default_size)) do
+         {:ok, size} <- check_size(Keyword.get(opts, :size, @default_size)),
+         :ok <- check_adopt(mode, opts) do
       owner = Keyword.get_lazy(opts, :owner, fn -> random() end)
       base = %{mode: mode, tmux: tmux, size: size, owner: owner, daemon: nil}
 
@@ -140,14 +159,9 @@ defmodule Tmex.Server do
          socket = Path.join(dir, name <> ".sock"),
          :ok <- check_socket_length(socket),
          conn = %{tmux: base.tmux, socket: socket},
-         :ok <- ensure_free(conn),
-         {:ok, _} <-
-           Cmd.run(
-             conn,
-             [~w(start-server), ~w(set-option -s exit-empty off)],
-             start_server: true
-           ) do
-      setup(Map.merge(base, %{dir: dir, socket: socket}))
+         {:ok, how} <- claim(conn, Keyword.get(opts, :adopt, false)) do
+      state = Map.merge(base, %{dir: dir, socket: socket})
+      if how == :adopt, do: adopt(state), else: start_detached(conn, state)
     else
       {:error, reason} -> {:error, reason}
     end
@@ -166,6 +180,65 @@ defmodule Tmex.Server do
     end
   end
 
+  defp start_detached(conn, state) do
+    case Cmd.run(conn, [~w(start-server), ~w(set-option -s exit-empty off)], start_server: true) do
+      {:ok, _} -> setup(state)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Decide whether to start a server on the socket or adopt the running one.
+  defp claim(conn, false) do
+    with :ok <- ensure_free(conn), do: {:ok, :start}
+  end
+
+  defp claim(conn, adopt) do
+    case Cmd.run(conn, [~W(display-message -p #{pid})]) do
+      {:ok, _} -> {:ok, :adopt}
+      {:error, :no_server} when adopt == :or_start -> {:ok, :start}
+      {:error, :no_server} -> {:error, {:no_server, conn.socket}}
+      {:error, reason} -> {:error, {:socket_check, reason}}
+    end
+  end
+
+  # Read identity and owner token in one call; adopt only on a matching
+  # token, and never rewrite the token of a server tmex did not start here.
+  defp adopt(state) do
+    conn = %{tmux: state.tmux, socket: state.socket}
+    f = Format.new(~w(pid start_time version @tmex_owner))
+
+    with {:ok, out} <- Cmd.run(conn, [["display-message", "-p", f.format]]),
+         {:ok, rec} <- Format.parse_one(f, out),
+         :ok <- check_owner(rec["@tmex_owner"], state.owner),
+         {:ok, _} <- Cmd.run(conn, safety_options()) do
+      {:ok,
+       Map.merge(state, %{identity: {rec["pid"], rec["start_time"]}, version: rec["version"]})}
+    else
+      {:error, :not_owner} -> {:error, :not_owner}
+      {:error, reason} -> {:error, {:server_adopt, reason}}
+    end
+  end
+
+  defp check_owner(token, owner) when token != "" and token == owner, do: :ok
+  defp check_owner(_, _), do: {:error, :not_owner}
+
+  defp check_adopt(mode, opts) do
+    case {mode, Keyword.get(opts, :adopt, false), Keyword.has_key?(opts, :owner)} do
+      {_, false, _} -> :ok
+      {:detached, a, true} when a in [true, :or_start] -> :ok
+      {:detached, a, false} when a in [true, :or_start] -> {:error, :owner_required}
+      {_, a, _} -> {:error, {:bad_adopt, mode, a}}
+    end
+  end
+
+  defp safety_options do
+    [
+      ~w(set-option -g exit-unattached off),
+      ~w(set-option -g destroy-unattached off),
+      ~w(set-option -gw synchronize-panes off)
+    ]
+  end
+
   # Read identity in one call, then set server options.
   defp setup(state) do
     conn = %{tmux: state.tmux, socket: state.socket}
@@ -174,12 +247,7 @@ defmodule Tmex.Server do
     with {:ok, out} <- Cmd.run(conn, [["display-message", "-p", f.format]]),
          {:ok, rec} <- Format.parse_one(f, out),
          {:ok, _} <-
-           Cmd.run(conn, [
-             ["set-option", "-s", "@tmex_owner", state.owner],
-             ~w(set-option -g exit-unattached off),
-             ~w(set-option -g destroy-unattached off),
-             ~w(set-option -gw synchronize-panes off)
-           ]) do
+           Cmd.run(conn, [["set-option", "-s", "@tmex_owner", state.owner] | safety_options()]) do
       identity = {rec["pid"], rec["start_time"]}
 
       {:ok,
