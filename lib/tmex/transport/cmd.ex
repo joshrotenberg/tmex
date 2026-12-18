@@ -20,7 +20,11 @@ defmodule Tmex.Transport.Cmd do
   # tmux sends argv to the server in one imsg (16 KiB, less framing).
   @max_argv_bytes 15_000
 
-  @type conn :: %{required(:tmux) => String.t(), required(:socket) => String.t()}
+  @type conn :: %{
+          required(:tmux) => String.t(),
+          required(:socket) => String.t(),
+          optional(atom()) => term()
+        }
   @type raw :: %{status: term(), stdout: binary(), stderr: binary()}
 
   @doc """

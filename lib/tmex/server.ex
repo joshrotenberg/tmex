@@ -123,16 +123,7 @@ defmodule Tmex.Server do
 
       case Forcola.Daemon.start_link(daemon_opts) do
         {:ok, daemon} ->
-          state = Map.merge(base, %{dir: dir, socket: socket, daemon: daemon})
-
-          case setup(state) do
-            {:ok, state} ->
-              {:ok, state}
-
-            e ->
-              cleanup(state)
-              e
-          end
+          setup_or_cleanup(Map.merge(base, %{dir: dir, socket: socket, daemon: daemon}))
 
         {:error, reason} ->
           File.rm_rf(dir)
@@ -163,6 +154,17 @@ defmodule Tmex.Server do
   end
 
   defp start(mode, _, _), do: {:error, {:bad_mode, mode}}
+
+  defp setup_or_cleanup(state) do
+    case setup(state) do
+      {:ok, state} ->
+        {:ok, state}
+
+      e ->
+        cleanup(state)
+        e
+    end
+  end
 
   # Read identity in one call, then set server options.
   defp setup(state) do

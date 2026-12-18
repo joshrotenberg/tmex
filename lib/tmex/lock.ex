@@ -41,20 +41,22 @@ defmodule Tmex.Lock do
 
     case GenServer.call(__MODULE__, {:acquire, key, self(), timeout}, :infinity) do
       {:ok, ref} ->
-        if Keyword.get(opts, :os, false) do
-          case os_lock(pane, deadline) do
-            {:ok, os} ->
-              {:ok, %__MODULE__{key: key, ref: ref, os: os}}
-
-            e ->
-              GenServer.call(__MODULE__, {:release, key, ref})
-              e
-          end
-        else
-          {:ok, %__MODULE__{key: key, ref: ref, os: nil}}
-        end
+        if Keyword.get(opts, :os, false),
+          do: take_os_lock(pane, key, ref, deadline),
+          else: {:ok, %__MODULE__{key: key, ref: ref, os: nil}}
 
       {:error, _} = e ->
+        e
+    end
+  end
+
+  defp take_os_lock(pane, key, ref, deadline) do
+    case os_lock(pane, deadline) do
+      {:ok, os} ->
+        {:ok, %__MODULE__{key: key, ref: ref, os: os}}
+
+      e ->
+        GenServer.call(__MODULE__, {:release, key, ref})
         e
     end
   end
@@ -160,20 +162,22 @@ defmodule Tmex.Lock do
   def handle_info({:DOWN, mon, :process, _pid, _}, locks) do
     locks =
       Enum.reduce(locks, locks, fn {key, l}, acc ->
-        cond do
-          match?({_, _, ^mon}, l.holder) ->
-            hand_over(acc, key, l)
-
-          true ->
-            q = :queue.filter(fn {_, _, _, timer, m} -> m != mon or cancel(timer) end, l.queue)
-            Map.put(acc, key, %{l | queue: q})
-        end
+        down_lock(acc, key, l, mon)
       end)
 
     {:noreply, locks}
   end
 
   def handle_info(_, locks), do: {:noreply, locks}
+
+  defp down_lock(acc, key, l, mon) do
+    if match?({_, _, ^mon}, l.holder) do
+      hand_over(acc, key, l)
+    else
+      q = :queue.filter(fn {_, _, _, timer, m} -> m != mon or cancel(timer) end, l.queue)
+      Map.put(acc, key, %{l | queue: q})
+    end
+  end
 
   defp cancel(timer) do
     Process.cancel_timer(timer)

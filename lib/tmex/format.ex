@@ -45,19 +45,24 @@ defmodule Tmex.Format do
     {chunks, rest} = split_records(output, f.term, [])
 
     if rest == "" do
-      Enum.reduce_while(chunks, {:ok, []}, fn chunk, {:ok, acc} ->
-        values = String.split(chunk, f.sep)
-
-        if length(values) == length(f.fields),
-          do: {:cont, {:ok, [Map.new(Enum.zip(f.fields, values)) | acc]}},
-          else: {:halt, {:error, {:malformed, output}}}
-      end)
-      |> case do
-        {:ok, recs} -> {:ok, Enum.reverse(recs)}
-        e -> e
-      end
+      parse_chunks(f, chunks, output)
     else
       {:error, {:malformed, output}}
+    end
+  end
+
+  defp parse_chunks(f, chunks, output) do
+    chunks
+    |> Enum.reduce_while({:ok, []}, fn chunk, {:ok, acc} ->
+      values = String.split(chunk, f.sep)
+
+      if length(values) == length(f.fields),
+        do: {:cont, {:ok, [Map.new(Enum.zip(f.fields, values)) | acc]}},
+        else: {:halt, {:error, {:malformed, output}}}
+    end)
+    |> case do
+      {:ok, recs} -> {:ok, Enum.reverse(recs)}
+      e -> e
     end
   end
 

@@ -50,9 +50,8 @@ defmodule Tmex do
   def spawn(server, argv, opts \\ [])
 
   def spawn(%Server.Info{} = info, argv, opts) do
-    with {:ok, spec} <- spawn_spec(info, argv, opts) do
-      do_spawn(info, spec, opts)
-    else
+    case spawn_spec(info, argv, opts) do
+      {:ok, spec} -> do_spawn(info, spec, opts)
       {:error, reason} -> {:error, :not_sent, {:invalid, reason}}
     end
   end
@@ -63,7 +62,7 @@ defmodule Tmex do
     cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
     env = Keyword.get(opts, :env, %{})
     path = Keyword.get_lazy(opts, :path, fn -> System.get_env("PATH", "/usr/bin:/bin") end)
-    {w, h} = size = Keyword.get(opts, :size, info.size)
+    size = Keyword.get(opts, :size, info.size)
     log = Keyword.get(opts, :log)
 
     session =
@@ -72,32 +71,50 @@ defmodule Tmex do
       |> to_string()
       |> String.replace(".", "+")
 
-    cond do
-      not match?([_ | _], argv) or not Enum.all?(argv, &clean_arg?/1) ->
-        {:error, {:argv, argv}}
-
-      not (is_map(env) and Enum.all?(env, &env_pair?/1)) ->
-        {:error, {:env, env}}
-
-      not clean_arg?(path) ->
-        {:error, {:path, path}}
-
-      not (is_integer(w) and is_integer(h) and w > 0 and h > 0) ->
-        {:error, {:size, size}}
-
-      not Regex.match?(@session_name, session) ->
-        {:error, {:session, session}}
-
-      not (is_binary(cwd) and File.dir?(cwd)) ->
-        {:error, {:no_such_dir, cwd}}
-
-      log != nil and not (is_binary(log) and Path.type(log) == :absolute and clean_arg?(log)) ->
-        {:error, {:log, log}}
-
-      true ->
-        {:ok,
-         %{argv: argv, cwd: cwd, env: env, path: path, size: size, log: log, session: session}}
+    with :ok <- check_argv(argv),
+         :ok <- check_env(env),
+         :ok <- check_path(path),
+         :ok <- check_size(size),
+         :ok <- check_session(session),
+         :ok <- check_cwd(cwd),
+         :ok <- check_log(log) do
+      {:ok, %{argv: argv, cwd: cwd, env: env, path: path, size: size, log: log, session: session}}
     end
+  end
+
+  defp check_argv([_ | _] = argv) do
+    if Enum.all?(argv, &clean_arg?/1), do: :ok, else: {:error, {:argv, argv}}
+  end
+
+  defp check_argv(argv), do: {:error, {:argv, argv}}
+
+  defp check_env(env) when is_map(env) do
+    if Enum.all?(env, &env_pair?/1), do: :ok, else: {:error, {:env, env}}
+  end
+
+  defp check_env(env), do: {:error, {:env, env}}
+
+  defp check_path(path) do
+    if clean_arg?(path), do: :ok, else: {:error, {:path, path}}
+  end
+
+  defp check_size({w, h}) when is_integer(w) and is_integer(h) and w > 0 and h > 0, do: :ok
+  defp check_size(size), do: {:error, {:size, size}}
+
+  defp check_session(session) do
+    if Regex.match?(@session_name, session), do: :ok, else: {:error, {:session, session}}
+  end
+
+  defp check_cwd(cwd) do
+    if is_binary(cwd) and File.dir?(cwd), do: :ok, else: {:error, {:no_such_dir, cwd}}
+  end
+
+  defp check_log(nil), do: :ok
+
+  defp check_log(log) do
+    if is_binary(log) and Path.type(log) == :absolute and clean_arg?(log),
+      do: :ok,
+      else: {:error, {:log, log}}
   end
 
   defp do_spawn(info, spec, opts) do
@@ -124,15 +141,7 @@ defmodule Tmex do
 
     case Cmd.run(conn, [create], timeout_ms: timeout) do
       {:ok, out} ->
-        case Format.parse_one(f, out) do
-          {:ok, %{"pane_id" => id}} ->
-            if Pane.valid_id?(id),
-              do: finish_spawn(info, conn, id, spec, timeout),
-              else: {:error, :failed, {:bad_pane_id, id}}
-
-          {:error, reason} ->
-            {:error, :indeterminate, reason}
-        end
+        spawn_created(info, conn, f, out, spec, timeout)
 
       {:error, :timeout} ->
         {:error, :indeterminate, :timeout}
@@ -142,6 +151,18 @@ defmodule Tmex do
 
       {:error, reason} ->
         {:error, :failed, reason}
+    end
+  end
+
+  defp spawn_created(info, conn, f, out, spec, timeout) do
+    case Format.parse_one(f, out) do
+      {:ok, %{"pane_id" => id}} ->
+        if Pane.valid_id?(id),
+          do: finish_spawn(info, conn, id, spec, timeout),
+          else: {:error, :failed, {:bad_pane_id, id}}
+
+      {:error, reason} ->
+        {:error, :indeterminate, reason}
     end
   end
 
