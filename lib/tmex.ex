@@ -1,0 +1,589 @@
+defmodule Tmex do
+  @moduledoc """
+  A tmux client that is safe to drive from programs: private servers,
+  id-based handles, guarded input and explicit outcomes.
+
+  Writes return `t:outcome/0`:
+
+    * `:ok`
+    * `{:error, :not_sent, reason}` - provably nothing reached the pane
+      (bad arguments, a refused guard, tmux never ran).
+    * `{:error, :failed, reason}` - tmux ran and reported an error.
+    * `{:error, :indeterminate, reason}` - the result is unknown, for example
+      a deadline hit after the client started. tmex never retries.
+  """
+
+  import Kernel, except: [spawn: 3]
+
+  alias Tmex.{Format, Guard, Pane, PaneState, Screen, Server, Transport.Cmd}
+
+  @type kind :: :not_sent | :failed | :indeterminate
+  @type outcome :: :ok | {:error, kind(), term()}
+
+  @placeholder "cat"
+  @env_name ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/
+  @session_name ~r/\A[A-Za-z0-9_+@-]+\z/
+
+  ## Spawn
+
+  @doc """
+  Spawn `argv` as the process of a new pane in a new session.
+
+  The pane starts with a placeholder, gets `remain-on-exit on`, an empty
+  `remain-on-exit-format`, `window-size manual` and optionally a log, and
+  then `respawn-pane -k` replaces the placeholder with
+  `/usr/bin/env PATH=<path> <argv>`, so the program is the pane's own
+  process (no shell) from its first byte of output.
+
+  Options:
+
+    * `:cwd` - working directory; must exist (default: the BEAM's cwd).
+    * `:env` - map of extra environment variables for the program.
+    * `:path` - `PATH` for the program (default: the BEAM's `PATH`).
+    * `:log` - absolute path; `pipe-pane -o` appends all pane output to it.
+    * `:size` - `{width, height}` (default: the server's size).
+    * `:session` - session name (default: generated). `.` becomes `+`.
+    * `:timeout_ms` - per tmux call (default 5000).
+  """
+  @spec spawn(GenServer.server() | Server.Info.t(), [String.t()], keyword()) ::
+          {:ok, Pane.t()} | {:error, kind(), term()}
+  def spawn(server, argv, opts \\ [])
+
+  def spawn(%Server.Info{} = info, argv, opts) do
+    with {:ok, spec} <- spawn_spec(info, argv, opts) do
+      do_spawn(info, spec, opts)
+    else
+      {:error, reason} -> {:error, :not_sent, {:invalid, reason}}
+    end
+  end
+
+  def spawn(server, argv, opts), do: spawn(Server.info(server), argv, opts)
+
+  defp spawn_spec(info, argv, opts) do
+    cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
+    env = Keyword.get(opts, :env, %{})
+    path = Keyword.get_lazy(opts, :path, fn -> System.get_env("PATH", "/usr/bin:/bin") end)
+    {w, h} = size = Keyword.get(opts, :size, info.size)
+    log = Keyword.get(opts, :log)
+
+    session =
+      opts
+      |> Keyword.get_lazy(:session, fn -> "tmex-" <> Format.marker("s") end)
+      |> to_string()
+      |> String.replace(".", "+")
+
+    cond do
+      not match?([_ | _], argv) or not Enum.all?(argv, &clean_arg?/1) ->
+        {:error, {:argv, argv}}
+
+      not (is_map(env) and Enum.all?(env, &env_pair?/1)) ->
+        {:error, {:env, env}}
+
+      not clean_arg?(path) ->
+        {:error, {:path, path}}
+
+      not (is_integer(w) and is_integer(h) and w > 0 and h > 0) ->
+        {:error, {:size, size}}
+
+      not Regex.match?(@session_name, session) ->
+        {:error, {:session, session}}
+
+      not (is_binary(cwd) and File.dir?(cwd)) ->
+        {:error, {:no_such_dir, cwd}}
+
+      log != nil and not (is_binary(log) and Path.type(log) == :absolute and clean_arg?(log)) ->
+        {:error, {:log, log}}
+
+      true ->
+        {:ok,
+         %{argv: argv, cwd: cwd, env: env, path: path, size: size, log: log, session: session}}
+    end
+  end
+
+  defp do_spawn(info, spec, opts) do
+    conn = %{tmux: info.tmux, socket: info.socket}
+    timeout = Keyword.get(opts, :timeout_ms, 5_000)
+    {w, h} = spec.size
+    f = Format.new(~w(pane_id session_name))
+
+    create = [
+      "new-session",
+      "-d",
+      "-s",
+      spec.session,
+      "-x",
+      Integer.to_string(w),
+      "-y",
+      Integer.to_string(h),
+      "-P",
+      "-F",
+      f.format,
+      "--",
+      @placeholder
+    ]
+
+    case Cmd.run(conn, [create], timeout_ms: timeout) do
+      {:ok, out} ->
+        case Format.parse_one(f, out) do
+          {:ok, %{"pane_id" => id}} ->
+            if Pane.valid_id?(id),
+              do: finish_spawn(info, conn, id, spec, timeout),
+              else: {:error, :failed, {:bad_pane_id, id}}
+
+          {:error, reason} ->
+            {:error, :indeterminate, reason}
+        end
+
+      {:error, :timeout} ->
+        {:error, :indeterminate, :timeout}
+
+      {:error, {tag, _} = reason} when tag in [:invalid, :spawn] ->
+        {:error, :not_sent, reason}
+
+      {:error, reason} ->
+        {:error, :failed, reason}
+    end
+  end
+
+  defp finish_spawn(info, conn, id, spec, timeout) do
+    envs = Enum.flat_map(Enum.sort(spec.env), fn {k, v} -> ["-e", "#{k}=#{v}"] end)
+
+    pipe =
+      if spec.log, do: [["pipe-pane", "-o", "-t", id, "cat >> " <> sh_quote(spec.log)]], else: []
+
+    cmds =
+      [
+        ["set-option", "-p", "-t", id, "remain-on-exit", "on"],
+        ["set-option", "-p", "-t", id, "remain-on-exit-format", ""],
+        ["set-option", "-w", "-t", id, "window-size", "manual"]
+      ] ++
+        pipe ++
+        [
+          ["respawn-pane", "-k", "-t", id, "-c", spec.cwd] ++
+            envs ++ ["--", "/usr/bin/env", "PATH=" <> spec.path] ++ spec.argv,
+          ["set-option", "-F", "-p", "-t", id, "@tmex_pid", "\#{pane_pid}"],
+          ["display-message", "-p", "-t", id, "\#{pane_pid}"]
+        ]
+
+    result =
+      case Cmd.run(conn, cmds, timeout_ms: timeout) do
+        {:ok, out} ->
+          case Integer.parse(String.trim(out)) do
+            {pid, ""} when pid > 0 ->
+              {:ok,
+               %Pane{
+                 id: id,
+                 pid: pid,
+                 server: info.identity,
+                 socket: info.socket,
+                 tmux: info.tmux,
+                 session: spec.session
+               }}
+
+            _ ->
+              {:error, :failed, {:bad_pane_pid, out}}
+          end
+
+        {:error, :timeout} ->
+          {:error, :indeterminate, :timeout}
+
+        {:error, reason} ->
+          {:error, :failed, reason}
+      end
+
+    with {:error, _, _} <- result do
+      _ = Cmd.run(conn, [["kill-pane", "-t", id]], timeout_ms: timeout)
+      result
+    end
+  end
+
+  ## Input
+
+  @doc """
+  Paste `text` into the pane as one bracketed paste.
+
+  Text is sanitized (CRLF and CR become LF; other bytes below 0x20 except
+  LF and tab, and 0x7f, are rejected), written to a 0600 temp file in the
+  server's private directory, loaded into a uniquely named buffer and pasted
+  with a guarded `paste-buffer -p -r -d`. The buffer is deleted if the paste
+  fails. Text never enters tmux argv.
+
+  Submitting is a separate step: `keys(pane, [:enter])`.
+
+  Options:
+
+    * `:bracketed` - `false` pastes without `-p -r`, for a shell in the
+      foreground (default `true`).
+    * `:menu` - `true` when the caller knows a menu is showing; text is
+      refused with `:not_sent`.
+    * `:refuse_in_mode` - refuse while the pane is in copy mode (default `true`).
+    * `:refuse_if_attached` - refuse while a writable client is attached
+      to the pane's session (default `false`).
+    * `:timeout_ms` - per tmux call (default 5000).
+  """
+  @spec paste(Pane.t(), String.t(), keyword()) :: outcome()
+  def paste(%Pane{} = pane, text, opts \\ []) do
+    cond do
+      Keyword.get(opts, :menu, false) ->
+        {:error, :not_sent, :menu_showing}
+
+      not Pane.valid_id?(pane.id) ->
+        {:error, :not_sent, {:invalid, {:pane_id, pane.id}}}
+
+      true ->
+        case sanitize(text) do
+          {:ok, ""} -> :ok
+          {:ok, clean} -> do_paste(pane, clean, opts)
+          {:error, reason} -> {:error, :not_sent, {:invalid, reason}}
+        end
+    end
+  end
+
+  @doc false
+  def sanitize(text) when is_binary(text) do
+    text = text |> String.replace("\r\n", "\n") |> String.replace("\r", "\n")
+
+    case find_bad_byte(text) do
+      nil -> {:ok, text}
+      b -> {:error, {:control_byte, b}}
+    end
+  end
+
+  def sanitize(other), do: {:error, {:not_binary, other}}
+
+  defp find_bad_byte(<<>>), do: nil
+  defp find_bad_byte(<<b, rest::binary>>) when b in [?\n, ?\t], do: find_bad_byte(rest)
+  defp find_bad_byte(<<b, _::binary>>) when b < 0x20 or b == 0x7F, do: b
+  defp find_bad_byte(<<_, rest::binary>>), do: find_bad_byte(rest)
+
+  defp do_paste(pane, text, opts) do
+    timeout = Keyword.get(opts, :timeout_ms, 5_000)
+    buf = "tmex-" <> Format.marker("b")
+    file = Path.join(Path.dirname(pane.socket), buf)
+
+    loaded =
+      try do
+        with :ok <- write_private(file, text) do
+          Cmd.run(pane, [["load-buffer", "-b", buf, file]], timeout_ms: timeout)
+        end
+      after
+        File.rm(file)
+      end
+
+    case loaded do
+      {:ok, _} ->
+        flags = if Keyword.get(opts, :bracketed, true), do: "-p -r -d", else: "-d"
+        inner = "paste-buffer #{flags} -b #{Guard.word!(buf)} -t #{pane.id}"
+
+        case Guard.run(pane, inner, :write, opts) do
+          {:ok, _} ->
+            :ok
+
+          {:error, _, _} = e ->
+            _ = Cmd.run(pane, [["delete-buffer", "-b", buf]], timeout_ms: timeout)
+            e
+        end
+
+      {:error, reason} ->
+        _ = Cmd.run(pane, [["delete-buffer", "-b", buf]], timeout_ms: timeout)
+        {:error, :not_sent, {:load_buffer, reason}}
+    end
+  end
+
+  defp write_private(file, text) do
+    with {:ok, io} <- File.open(file, [:write, :exclusive, :binary]),
+         :ok <- File.chmod(file, 0o600) do
+      try do
+        IO.binwrite(io, text)
+      after
+        File.close(io)
+      end
+    end
+  end
+
+  @keys %{
+    enter: "Enter",
+    escape: "Escape",
+    tab: "Tab",
+    btab: "BTab",
+    backspace: "BSpace",
+    delete: "DC",
+    space: "Space",
+    up: "Up",
+    down: "Down",
+    left: "Left",
+    right: "Right",
+    home: "Home",
+    end: "End",
+    page_up: "PPage",
+    page_down: "NPage",
+    insert: "IC"
+  }
+
+  @doc """
+  Send named keys, one guarded tmux call per key, `:interval_ms` apart
+  (default 100).
+
+  Keys come from a closed set: #{@keys |> Map.keys() |> Enum.sort() |> Enum.map_join(", ", &"`:#{&1}`")},
+  `{:ctrl, ?a..?z}`, `{:meta, ?a..?z}` and `{:f, 1..12}`. Anything else is
+  rejected before any key is sent. Text goes through `paste/3`.
+
+  Keys are refused while the pane is synchronized and, by default, while it
+  is in copy mode. If a later key fails, the error reason is
+  `{:after, sent_count, reason}`, with kind `:failed` (or `:indeterminate`).
+  Takes the same guard options as `paste/3`.
+  """
+  @spec keys(Pane.t(), [atom() | tuple()], keyword()) :: outcome()
+  def keys(%Pane{} = pane, keys, opts \\ []) do
+    interval = Keyword.get(opts, :interval_ms, 100)
+    opts = Keyword.put_new(opts, :refuse_synchronized, true)
+
+    case key_names(keys) do
+      {:ok, names} -> send_keys(pane, names, interval, opts, 0)
+      {:error, reason} -> {:error, :not_sent, {:invalid, reason}}
+    end
+  end
+
+  @doc false
+  def key_names(keys) when is_list(keys) and keys != [] do
+    Enum.reduce_while(keys, {:ok, []}, fn k, {:ok, acc} ->
+      case key_name(k) do
+        nil -> {:halt, {:error, {:key, k}}}
+        name -> {:cont, {:ok, [name | acc]}}
+      end
+    end)
+    |> case do
+      {:ok, names} -> {:ok, Enum.reverse(names)}
+      e -> e
+    end
+  end
+
+  def key_names(keys), do: {:error, {:keys, keys}}
+
+  defp key_name(k) when is_atom(k), do: Map.get(@keys, k)
+  defp key_name({:ctrl, c}) when c in ?a..?z, do: "C-" <> <<c>>
+  defp key_name({:meta, c}) when c in ?a..?z, do: "M-" <> <<c>>
+  defp key_name({:f, n}) when n in 1..12, do: "F#{n}"
+  defp key_name(_), do: nil
+
+  defp send_keys(_pane, [], _interval, _opts, _sent), do: :ok
+
+  defp send_keys(pane, [name | rest], interval, opts, sent) do
+    if sent > 0 and interval > 0, do: Process.sleep(interval)
+
+    case Guard.run(pane, "send-keys -t #{pane.id} #{Guard.word!(name)}", :write, opts) do
+      {:ok, _} ->
+        send_keys(pane, rest, interval, opts, sent + 1)
+
+      {:error, kind, reason} when sent == 0 ->
+        {:error, kind, reason}
+
+      {:error, :not_sent, reason} ->
+        {:error, :failed, {:after, sent, reason}}
+
+      {:error, kind, reason} ->
+        {:error, kind, {:after, sent, reason}}
+    end
+  end
+
+  ## Output
+
+  @doc """
+  Read the visible screen, its size and cursor, copy mode and dead flag in
+  one guarded call.
+
+  Options: `:escapes` (`capture-pane -e`, default `false`), `:timeout_ms`.
+  """
+  @spec capture(Pane.t(), keyword()) :: {:ok, Screen.t()} | {:error, kind(), term()}
+  def capture(%Pane{} = pane, opts \\ []) do
+    f = Format.new(~w(cursor_x cursor_y pane_width pane_height pane_in_mode pane_dead))
+    e = if Keyword.get(opts, :escapes, false), do: " -e", else: ""
+
+    inner =
+      "display-message -p -t #{pane.id} #{Guard.quote_format(f.format)} ; " <>
+        "capture-pane -p#{e} -t #{pane.id}"
+
+    with {:ok, payload} <- Guard.run(pane, inner, :read, opts),
+         [head, body] <- :binary.split(payload, f.term),
+         {:ok, rec} <- Format.parse_one(f, head <> f.term) do
+      rows =
+        body
+        |> String.trim_leading("\n")
+        |> String.split("\n")
+        |> drop_last_empty()
+
+      {:ok,
+       %Screen{
+         rows: rows,
+         cursor: {int(rec["cursor_x"]), int(rec["cursor_y"])},
+         size: {int(rec["pane_width"]), int(rec["pane_height"])},
+         in_mode?: rec["pane_in_mode"] == "1",
+         dead?: rec["pane_dead"] == "1"
+       }}
+    else
+      {:error, _, _} = e -> e
+      other -> {:error, :failed, {:malformed, other}}
+    end
+  end
+
+  defp drop_last_empty(rows) do
+    case List.last(rows) do
+      "" -> Enum.drop(rows, -1)
+      _ -> rows
+    end
+  end
+
+  @doc """
+  Read pane state. A dead pane whose exit status and signal are both empty
+  is re-read after 5, 15 and 30 ms, then reported with `status: :unknown`.
+  """
+  @spec state(Pane.t(), keyword()) :: {:ok, PaneState.t()} | {:error, kind(), term()}
+  def state(%Pane{} = pane, opts \\ []), do: read_state(pane, opts, [5, 15, 30])
+
+  defp read_state(pane, opts, delays) do
+    f =
+      Format.new(~w(pane_dead pane_dead_status pane_dead_signal pane_in_mode pane_synchronized))
+
+    inner = "display-message -p -t #{pane.id} #{Guard.quote_format(f.format)}"
+
+    with {:ok, payload} <- Guard.run(pane, inner, :read, opts),
+         {:ok, rec} <- Format.parse_one(f, payload) do
+      dead? = rec["pane_dead"] == "1"
+      status = maybe_int(rec["pane_dead_status"])
+      signal = signal(rec["pane_dead_signal"])
+
+      case {dead?, status, signal, delays} do
+        {true, nil, nil, [d | more]} ->
+          Process.sleep(d)
+          read_state(pane, opts, more)
+
+        _ ->
+          {:ok,
+           %PaneState{
+             dead?: dead?,
+             status: if(dead? and status == nil and signal == nil, do: :unknown, else: status),
+             signal: signal,
+             in_mode?: rec["pane_in_mode"] == "1",
+             synchronized?: rec["pane_synchronized"] == "1"
+           }}
+      end
+    else
+      {:error, _, _} = e -> e
+      {:error, reason} -> {:error, :failed, reason}
+    end
+  end
+
+  ## Clients
+
+  @doc """
+  List clients attached to the pane's session. A failed or short listing is
+  an error, never an empty list.
+  """
+  @spec clients(Pane.t(), keyword()) :: {:ok, [Tmex.Client.t()]} | {:error, kind(), term()}
+  def clients(%Pane{} = pane, opts \\ []) do
+    f =
+      Format.new(
+        ~w(client_name client_pid client_readonly client_control_mode client_session window_id client_activity)
+      )
+
+    inner = "list-clients -t #{pane.id} -F #{Guard.quote_format(f.format)}"
+
+    with {:ok, payload} <- Guard.run(pane, inner, :read, opts),
+         {:ok, recs} <- Format.parse(f, payload) do
+      {:ok,
+       Enum.map(recs, fn r ->
+         %Tmex.Client{
+           name: r["client_name"],
+           pid: maybe_int(r["client_pid"]),
+           readonly?: r["client_readonly"] == "1",
+           control_mode?: r["client_control_mode"] == "1",
+           session: r["client_session"],
+           window: r["window_id"],
+           activity: maybe_int(r["client_activity"])
+         }
+       end)}
+    else
+      {:error, _, _} = e -> e
+      {:error, reason} -> {:error, :failed, reason}
+    end
+  end
+
+  @doc """
+  A complete shell command that attaches a person to the pane's session,
+  with the socket spelled out and `TMUX` cleared. `nil` if any part holds
+  control or bidi characters.
+  """
+  @spec attach_command(Pane.t(), keyword()) :: String.t() | nil
+  def attach_command(%Pane{} = pane, opts \\ []) do
+    parts = [pane.tmux, pane.socket, pane.session]
+
+    if Enum.any?(parts, &unsafe_display?/1) do
+      nil
+    else
+      ro = if Keyword.get(opts, :readonly, false), do: " -r", else: ""
+
+      "env -u TMUX #{sh_quote(pane.tmux)} -S #{sh_quote(pane.socket)} attach#{ro} -t " <>
+        sh_quote("=" <> pane.session)
+    end
+  end
+
+  defp unsafe_display?(s) do
+    String.match?(
+      s,
+      ~r/[\x00-\x1f\x7f\x{80}-\x{9f}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u
+    ) or
+      not String.valid?(s)
+  end
+
+  ## Lifecycle
+
+  @doc "Kill the pane, guarded by server identity and the pane's recorded pid."
+  @spec kill(Pane.t(), keyword()) :: outcome()
+  def kill(%Pane{} = pane, opts \\ []) do
+    case Guard.run(pane, "kill-pane -t #{pane.id}", :read, opts) do
+      {:ok, _} -> :ok
+      e -> e
+    end
+  end
+
+  ## Helpers
+
+  defp clean_arg?(s), do: is_binary(s) and not String.contains?(s, <<0>>)
+
+  defp env_pair?({k, v}),
+    do: is_binary(k) and Regex.match?(@env_name, k) and clean_arg?(v)
+
+  defp env_pair?(_), do: false
+
+  defp sh_quote(s), do: "'" <> String.replace(s, "'", "'\\''") <> "'"
+
+  defp int(s), do: String.to_integer(s)
+
+  # tmux 3.8 reports pane_dead_signal as a name ("term"); older releases as a number.
+  @signals %{
+    "hup" => 1,
+    "int" => 2,
+    "quit" => 3,
+    "ill" => 4,
+    "trap" => 5,
+    "abrt" => 6,
+    "fpe" => 8,
+    "kill" => 9,
+    "segv" => 11,
+    "pipe" => 13,
+    "alrm" => 14,
+    "term" => 15
+  }
+
+  defp signal(""), do: nil
+
+  defp signal(s) do
+    case Integer.parse(s) do
+      {n, ""} -> n
+      _ -> Map.get(@signals, s |> String.downcase() |> String.trim_leading("sig"), s)
+    end
+  end
+
+  defp maybe_int(""), do: nil
+  defp maybe_int(s), do: String.to_integer(s)
+end
