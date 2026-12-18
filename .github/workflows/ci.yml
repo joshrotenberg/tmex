@@ -66,3 +66,24 @@ jobs:
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
       - run: mix test --include tmux
+
+  package:
+    name: Hex package and docs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27"
+          elixir-version: "1.18"
+
+      - run: mix deps.get
+      - run: mix docs --warnings-as-errors
+      - name: Build and inspect the hex package
+        run: |
+          out="$(mktemp -d)"
+          mix hex.build --unpack --output "$out/pkg"
+          test -f "$out/pkg/LICENSE"
+          test -f "$out/pkg/CHANGELOG.md"
+          test -f "$out/pkg/docs/design.md"
