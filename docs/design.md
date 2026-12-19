@@ -17,7 +17,7 @@ Status: draft for review, 2026-12-18. Source for every rule below:
 | Layer | Module | Responsibility | Notes |
 | --- | --- | --- | --- |
 | Transport | `Tmex.Transport.Cmd` | Run one tmux command with a deadline; stdout, stderr, exit (`Forcola.run/2`) | v0.1 |
-| Transport | `Tmex.Control` | One control-mode client: FIFO callers, notifications (`Forcola.Duplex`) | later (T2.2) |
+| Transport | `Tmex.Control` | One control-mode client: FIFO callers, notifications (`Forcola.Duplex`) | opt-in via `control:` (T2.2, #8) |
 | Server | `Tmex.Server` | Socket, config, environment, identity, ownership, cleanup | GenServer, v0.1 |
 | Queries | `Tmex.Format` | Build `-F` formats with random record markers; parse records | v0.1 (T4.3) |
 | Handles | `Tmex.Pane`, `Tmex.Session` | Structs carrying ids plus server identity and pane pid | v0.1 (T5.3) |

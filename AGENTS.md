@@ -15,6 +15,7 @@ Pre-1.0, published on Hex as `tmex`. Profile: lib.
 | `lib/tmex/guard.ex` | Guarded commands: identity check and action in one tmux invocation |
 | `lib/tmex/lock.ex` | Per-pane send lock (in-BEAM, optional cross-process `fcntl` lock) |
 | `lib/tmex/transport/cmd.ex` | Subprocess transport with deadlines (via forcola) |
+| `lib/tmex/control.ex` | Control-mode client (`tmux -C`): commands and pane output notifications |
 | `lib/tmex/{format,error,env,pane,wait}.ex` | Formats, error classification, minimal env, handles, sampling |
 | `test/` | ExUnit tests; most start private tmux servers (`@moduletag :tmux`) |
 | `test/support/` | `Tmex.Case` and fixture programs |
