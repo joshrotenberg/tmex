@@ -10,7 +10,7 @@ Pre-1.0, published on Hex as `tmex`. Profile: lib.
 
 | Path | Contents |
 |---|---|
-| `lib/tmex.ex` | Public API: spawn, paste, keys, capture, state, clients, attach_command, kill |
+| `lib/tmex.ex` | Public API: spawn, panes, paste, keys, capture, state, clients, attach_command, kill |
 | `lib/tmex/server.ex` | Private tmux server (`:owned` and `:detached`), identity, ownership |
 | `lib/tmex/guard.ex` | Guarded commands: identity check and action in one tmux invocation |
 | `lib/tmex/lock.ex` | Per-pane send lock (in-BEAM, optional cross-process `fcntl` lock) |
