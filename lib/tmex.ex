@@ -457,7 +457,11 @@ defmodule Tmex do
   defp send_keys(pane, [name | rest], interval, opts, sent) do
     if sent > 0 and interval > 0, do: Process.sleep(interval)
 
-    case Guard.run(pane, "send-keys -t #{pane.id} #{Guard.word!(name)}", :write, opts) do
+    # -c '' names no target client. Without it, tmux 3.5+ picks an attached
+    # client and refuses the keys when that client is read-only (T7.5).
+    inner = "send-keys -c '' -t #{pane.id} #{Guard.word!(name)}"
+
+    case Guard.run(pane, inner, :write, opts) do
       {:ok, _} ->
         send_keys(pane, rest, interval, opts, sent + 1)
 

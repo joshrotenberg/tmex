@@ -105,6 +105,11 @@ defmodule Tmex.Guard do
   by a follow-up read: `:not_found`, `:server_changed`, `:pid_changed`,
   `:dead`, `:in_mode` or `:refused` (a synchronization or client check
   failed).
+
+  With `control: control` the command runs over that `Tmex.Control` client
+  instead of a short-lived tmux client. Every public pane function that
+  takes options passes them through, so `Tmex.keys(pane, keys, control: c)`
+  works the same way. The identity checks are the same either way.
   """
   @spec run(Pane.t(), String.t(), :read | :write, keyword()) ::
           {:ok, binary()} | {:error, :not_sent | :failed | :indeterminate, term()}
@@ -124,30 +129,45 @@ defmodule Tmex.Guard do
 
       timeout = Keyword.get(opts, :timeout_ms, 5_000)
 
-      case Cmd.raw(pane, [cmd], timeout_ms: timeout) do
-        {:ok, %{stdout: "ok\n" <> payload, stderr: "", status: 0}} ->
-          {:ok, payload}
-
-        {:ok, %{stdout: "ok\n" <> _, stderr: err, status: st}} ->
-          {:error, :failed, Tmex.Error.classify(err, st)}
-
-        {:ok, %{stdout: "refused\n", status: 0}} ->
-          {:error, :not_sent, diagnose(pane, timeout)}
-
-        {:ok, %{stdout: "", stderr: err, status: st}} when err != "" ->
-          {:error, :not_sent, Tmex.Error.classify(err, st)}
-
-        {:ok, %{stdout: out, stderr: err, status: st}} ->
-          {:error, :indeterminate, {:unexpected, st, out, err}}
-
-        {:error, :timeout} ->
-          {:error, :indeterminate, :timeout}
-
-        {:error, reason} ->
-          {:error, :not_sent, reason}
-      end
+      pane |> transport([cmd], timeout, opts) |> outcome(pane, timeout)
     else
       {:error, :not_sent, {:invalid, {:pane_id, pane.id}}}
+    end
+  end
+
+  defp outcome(result, pane, timeout) do
+    case result do
+      {:ok, %{stdout: "ok\n" <> payload, stderr: "", status: 0}} ->
+        {:ok, payload}
+
+      {:ok, %{stdout: "ok\n" <> _, stderr: err, status: st}} ->
+        {:error, :failed, Tmex.Error.classify(err, st)}
+
+      {:ok, %{stdout: "refused\n", status: 0}} ->
+        {:error, :not_sent, diagnose(pane, timeout)}
+
+      {:ok, %{stdout: "", stderr: err, status: st}} when err != "" ->
+        {:error, :not_sent, Tmex.Error.classify(err, st)}
+
+      {:ok, %{stdout: out, stderr: err, status: st}} ->
+        {:error, :indeterminate, {:unexpected, st, out, err}}
+
+      {:error, :timeout} ->
+        {:error, :indeterminate, :timeout}
+
+      {:error, {:indeterminate, reason}} ->
+        {:error, :indeterminate, reason}
+
+      {:error, reason} ->
+        {:error, :not_sent, reason}
+    end
+  end
+
+  # A control client when the caller passes one, otherwise a short-lived client.
+  defp transport(pane, cmds, timeout, opts) do
+    case Keyword.get(opts, :control) do
+      nil -> Cmd.raw(pane, cmds, timeout_ms: timeout)
+      control -> Tmex.Control.raw(control, cmds, timeout_ms: timeout)
     end
   end
 
