@@ -138,13 +138,22 @@ defmodule Tmex.Control do
     end
   end
 
-  @doc "Send events to `pid` (default: the caller) until it unsubscribes or exits."
-  @spec subscribe(GenServer.server(), pid()) :: :ok
-  def subscribe(control, pid \\ self()), do: GenServer.call(control, {:subscribe, pid})
+  @doc """
+  Send events to `pid` (default: the caller) until it unsubscribes or exits.
 
-  @doc "Stop sending events to `pid` (default: the caller)."
-  @spec unsubscribe(GenServer.server(), pid()) :: :ok
-  def unsubscribe(control, pid \\ self()), do: GenServer.call(control, {:unsubscribe, pid})
+  Events arrive as `{tag, control, event}`; `tag` defaults to
+  `:tmex_control`. A process can hold several subscriptions with different
+  tags, for example a unique reference for a temporary one that it removes
+  and flushes without touching its main subscription.
+  """
+  @spec subscribe(GenServer.server(), pid(), term()) :: :ok
+  def subscribe(control, pid \\ self(), tag \\ :tmex_control),
+    do: GenServer.call(control, {:subscribe, pid, tag})
+
+  @doc "Remove the subscription of `pid` (default: the caller) with `tag`."
+  @spec unsubscribe(GenServer.server(), pid(), term()) :: :ok
+  def unsubscribe(control, pid \\ self(), tag \\ :tmex_control),
+    do: GenServer.call(control, {:unsubscribe, pid, tag})
 
   @doc false
   # One control-mode line: each argument single-quoted, commands joined by ;.
@@ -188,7 +197,7 @@ defmodule Tmex.Control do
          :ok <- handshake(duplex, timeout) do
       subs =
         case opts[:notify] do
-          pid when is_pid(pid) -> %{pid => Process.monitor(pid)}
+          pid when is_pid(pid) -> %{{pid, :tmex_control} => Process.monitor(pid)}
           _ -> %{}
         end
 
@@ -340,13 +349,13 @@ defmodule Tmex.Control do
     end
   end
 
-  def handle_call({:subscribe, pid}, _from, s) do
-    subs = Map.put_new_lazy(s.subs, pid, fn -> Process.monitor(pid) end)
+  def handle_call({:subscribe, pid, tag}, _from, s) do
+    subs = Map.put_new_lazy(s.subs, {pid, tag}, fn -> Process.monitor(pid) end)
     {:reply, :ok, %{s | subs: subs}}
   end
 
-  def handle_call({:unsubscribe, pid}, _from, s) do
-    {ref, subs} = Map.pop(s.subs, pid)
+  def handle_call({:unsubscribe, pid, tag}, _from, s) do
+    {ref, subs} = Map.pop(s.subs, {pid, tag})
     if ref, do: Process.demonitor(ref, [:flush])
     {:reply, :ok, %{s | subs: subs}}
   end
@@ -379,11 +388,8 @@ defmodule Tmex.Control do
     {:noreply, %{s | queue: queue}}
   end
 
-  def handle_info({:DOWN, ref, :process, pid, _}, s) do
-    case s.subs do
-      %{^pid => ^ref} -> {:noreply, %{s | subs: Map.delete(s.subs, pid)}}
-      _ -> {:noreply, s}
-    end
+  def handle_info({:DOWN, ref, :process, _pid, _}, s) do
+    {:noreply, %{s | subs: Map.reject(s.subs, fn {_, r} -> r == ref end)}}
   end
 
   def handle_info({:EXIT, _pid, :normal}, s), do: {:noreply, s}
@@ -499,7 +505,7 @@ defmodule Tmex.Control do
   end
 
   defp notify(s, event) do
-    for pid <- Map.keys(s.subs), do: send(pid, {:tmex_control, self(), event})
+    for {pid, tag} <- Map.keys(s.subs), do: send(pid, {tag, self(), event})
     :ok
   end
 end

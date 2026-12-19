@@ -23,7 +23,7 @@ Status: draft for review, 2026-12-18. Source for every rule below:
 | Handles | `Tmex.Pane`, `Tmex.Session` | Structs carrying ids plus server identity and pane pid | v0.1 (T5.3) |
 | Input | `Tmex.paste/3`, `Tmex.keys/3` | Buffer load and bracketed paste; validated named keys | v0.1 (T6, T7) |
 | Output | `Tmex.capture/2`, `Tmex.Screen` | Visible screen with size and cursor; optional `-e` | v0.1 (T8) |
-| Waiting | `Tmex.Wait` | Predicates with deadlines over samples; `pane_dead` | v0.1 polling; `wait-for` later (T9) |
+| Waiting | `Tmex.Wait` | Predicates with deadlines over samples; `pane_dead` | polling, or output-driven with `control:`; `dead/2` on `wait-for` (T9, #9) |
 | Clients | `Tmex.clients/1`, `Tmex.Guard` | Who is attached; writable-client check | v0.1 (T10) |
 | Lifecycle | `Tmex.kill/1`, `Tmex.Server.stop/1` | Guarded kill, socket removal | v0.1 (T11) |
 | Errors | `Tmex.Error` | stderr classification into typed reasons | v0.1 (T12, T3.6) |
