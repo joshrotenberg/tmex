@@ -234,6 +234,21 @@ defmodule Tmex.PaneTest do
       Forcola.Duplex.close(ro)
     end
 
+    test "writes go through while a read-only client is attached", %{server: s} do
+      # tmux 3.5+ refuses send-keys with "client is read-only" when it
+      # resolves an attached read-only client as the command's client
+      # (tmex#14); keys pass -c '' so they name none.
+      {:ok, pane} = Tmex.spawn(s, ["cat"])
+      ro = attach_control(pane, ["-r"])
+      assert {:ok, [%Tmex.Client{readonly?: true}]} = wait_clients(pane, 1)
+
+      assert :ok = Tmex.paste(pane, "watched", bracketed: false)
+      assert :ok = Tmex.keys(pane, [:enter])
+      assert {:ok, _} = Tmex.Wait.until(pane, &(count_rows(&1, "watched") >= 2))
+
+      Forcola.Duplex.close(ro)
+    end
+
     test "clients on another session do not count", %{server: s} do
       {:ok, pane} = Tmex.spawn(s, ["sleep", "30"])
       {:ok, other} = Tmex.spawn(s, ["sleep", "30"])
@@ -266,6 +281,8 @@ defmodule Tmex.PaneTest do
       other -> other
     end
   end
+
+  defp count_rows(screen, text), do: Enum.count(screen.rows, &String.contains?(&1, text))
 
   defp wait_clients(pane, n, tries \\ 100) do
     case Tmex.clients(pane) do
