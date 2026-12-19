@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.1](https://github.com/joshrotenberg/tmex/compare/v0.1.0...v0.1.1) (2026-12-19)
+
+
+### Features
+
+* adopt a running :detached server ([#10](https://github.com/joshrotenberg/tmex/issues/10)) ([8f42579](https://github.com/joshrotenberg/tmex/commit/8f425796966d03a330ef8c15a80824820ece2584))
+* event-driven Tmex.Wait ([#13](https://github.com/joshrotenberg/tmex/issues/13)) ([f6cc34a](https://github.com/joshrotenberg/tmex/commit/f6cc34aa25719bb0b3d95763811ecfb281efda69))
+* Tmex.Control, a control-mode client ([#11](https://github.com/joshrotenberg/tmex/issues/11)) ([0deff82](https://github.com/joshrotenberg/tmex/commit/0deff8245ddf52f6caac34b6bcbc12a7f3fea827))
+
 ## 0.1.0 (2026-12-18)
 
 

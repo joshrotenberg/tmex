@@ -15,7 +15,7 @@ Requires Elixir 1.18+ on OTP 27+ and tmux 3.5a+.
 ```elixir
 def deps do
   [
-    {:tmex, "~> 0.1.0"}
+    {:tmex, "~> 0.1.1"}
   ]
 end
 ```
