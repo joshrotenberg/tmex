@@ -452,20 +452,12 @@ defmodule Tmex.Control do
   # Blocks with flags other than 1 did not come from this client's commands.
   defp close_block("1", error?, body, s) do
     case :queue.out(s.queue) do
+      {{:value, %{marker: marker} = req}, rest} when body == [marker] ->
+        finish(req)
+        %{s | queue: rest}
+
       {{:value, req}, rest} ->
-        if body == [req.marker] do
-          finish(req)
-          %{s | queue: rest}
-        else
-          text = Enum.map_join(body, "", &(&1 <> "\n"))
-
-          req =
-            if error?,
-              do: %{req | err: [req.err, text], error?: true},
-              else: %{req | out: [req.out, text]}
-
-          %{s | queue: :queue.in_r(req, rest)}
-        end
+        %{s | queue: :queue.in_r(append(req, error?, body), rest)}
 
       {:empty, _} ->
         s
@@ -473,6 +465,14 @@ defmodule Tmex.Control do
   end
 
   defp close_block(_flags, _error?, _body, s), do: s
+
+  defp append(req, error?, body) do
+    text = Enum.map_join(body, "", &(&1 <> "\n"))
+
+    if error?,
+      do: %{req | err: [req.err, text], error?: true},
+      else: %{req | out: [req.out, text]}
+  end
 
   defp finish(%{from: nil}), do: :ok
 

@@ -129,33 +129,37 @@ defmodule Tmex.Guard do
 
       timeout = Keyword.get(opts, :timeout_ms, 5_000)
 
-      case transport(pane, [cmd], timeout, opts) do
-        {:ok, %{stdout: "ok\n" <> payload, stderr: "", status: 0}} ->
-          {:ok, payload}
-
-        {:ok, %{stdout: "ok\n" <> _, stderr: err, status: st}} ->
-          {:error, :failed, Tmex.Error.classify(err, st)}
-
-        {:ok, %{stdout: "refused\n", status: 0}} ->
-          {:error, :not_sent, diagnose(pane, timeout)}
-
-        {:ok, %{stdout: "", stderr: err, status: st}} when err != "" ->
-          {:error, :not_sent, Tmex.Error.classify(err, st)}
-
-        {:ok, %{stdout: out, stderr: err, status: st}} ->
-          {:error, :indeterminate, {:unexpected, st, out, err}}
-
-        {:error, :timeout} ->
-          {:error, :indeterminate, :timeout}
-
-        {:error, {:indeterminate, reason}} ->
-          {:error, :indeterminate, reason}
-
-        {:error, reason} ->
-          {:error, :not_sent, reason}
-      end
+      pane |> transport([cmd], timeout, opts) |> outcome(pane, timeout)
     else
       {:error, :not_sent, {:invalid, {:pane_id, pane.id}}}
+    end
+  end
+
+  defp outcome(result, pane, timeout) do
+    case result do
+      {:ok, %{stdout: "ok\n" <> payload, stderr: "", status: 0}} ->
+        {:ok, payload}
+
+      {:ok, %{stdout: "ok\n" <> _, stderr: err, status: st}} ->
+        {:error, :failed, Tmex.Error.classify(err, st)}
+
+      {:ok, %{stdout: "refused\n", status: 0}} ->
+        {:error, :not_sent, diagnose(pane, timeout)}
+
+      {:ok, %{stdout: "", stderr: err, status: st}} when err != "" ->
+        {:error, :not_sent, Tmex.Error.classify(err, st)}
+
+      {:ok, %{stdout: out, stderr: err, status: st}} ->
+        {:error, :indeterminate, {:unexpected, st, out, err}}
+
+      {:error, :timeout} ->
+        {:error, :indeterminate, :timeout}
+
+      {:error, {:indeterminate, reason}} ->
+        {:error, :indeterminate, reason}
+
+      {:error, reason} ->
+        {:error, :not_sent, reason}
     end
   end
 
