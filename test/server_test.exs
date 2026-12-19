@@ -77,7 +77,9 @@ defmodule Tmex.ServerTest do
 
   describe "adopting a detached server" do
     setup do
-      dir = Path.join(System.tmp_dir!(), "tmex-ad-" <> Base.encode16(:crypto.strong_rand_bytes(3)))
+      dir =
+        Path.join(System.tmp_dir!(), "tmex-ad-" <> Base.encode16(:crypto.strong_rand_bytes(3)))
+
       on_exit(fn -> File.rm_rf(dir) end)
       Process.flag(:trap_exit, true)
       %{dir: dir, opts: [mode: :detached, dir: dir, socket_name: "adopt", owner: "tok-1"]}
