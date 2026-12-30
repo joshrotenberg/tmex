@@ -23,6 +23,7 @@ defmodule Tmex do
   @placeholder "cat"
   @env_name ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/
   @session_name ~r/\A[A-Za-z0-9_+@-]+\z/
+  @max_scrollback_lines 2_147_483_647
 
   ## Spawn
 
@@ -607,11 +608,10 @@ defmodule Tmex do
   @spec capture(Pane.t(), keyword()) :: {:ok, Screen.t()} | {:error, kind(), term()}
   def capture(%Pane{} = pane, opts \\ []) do
     f = Format.new(~w(cursor_x cursor_y pane_width pane_height pane_in_mode pane_dead))
-    e = if Keyword.get(opts, :escapes, false), do: " -e", else: ""
 
     inner =
       "display-message -p -t #{pane.id} #{Guard.quote_format(f.format)} ; " <>
-        "capture-pane -p#{e} -t #{pane.id}"
+        "capture-pane #{capture_flags(opts)} -t #{pane.id}"
 
     with {:ok, payload} <- Guard.run(pane, inner, :read, opts),
          [head, body] <- :binary.split(payload, f.term),
@@ -619,8 +619,7 @@ defmodule Tmex do
       rows =
         body
         |> String.trim_leading("\n")
-        |> String.split("\n")
-        |> drop_last_empty()
+        |> capture_rows()
 
       {:ok,
        %Screen{
@@ -635,6 +634,37 @@ defmodule Tmex do
       other -> {:error, :failed, {:malformed, other}}
     end
   end
+
+  @doc """
+  Read up to `lines` retained terminal rows above the visible screen, oldest first.
+
+  `lines` must be an integer from 1 to 2,147,483,647. The number of rows
+  available depends on tmux's `history-limit`. Blank history rows are
+  included. Returns `{:ok, []}` when history is empty or the alternate screen
+  is active. Use `capture/2` to read the visible screen.
+
+  Options: `:escapes` (`capture-pane -e`, default `false`), `:timeout_ms`,
+  and `:control` (an existing `Tmex.Control` client).
+  """
+  @spec scrollback(Pane.t(), pos_integer(), keyword()) ::
+          {:ok, [String.t()]} | {:error, kind(), term()}
+  def scrollback(pane, lines, opts \\ [])
+
+  def scrollback(%Pane{} = pane, lines, opts) when lines in 1..@max_scrollback_lines do
+    # Without this check, tmux can return the first visible row for empty
+    # history. history_size still reports the saved history on the alternate screen.
+    has_history = Guard.quote_format(~S(#{&&:#{history_size},#{?alternate_on,0,1}}))
+    capture = "capture-pane #{capture_flags(opts)} -t #{pane.id} -S -#{lines} -E -1"
+    inner = "if-shell -t #{pane.id} -F #{has_history} { #{capture} }"
+
+    with {:ok, output} <- Guard.run(pane, inner, :read, opts), do: {:ok, capture_rows(output)}
+  end
+
+  def scrollback(%Pane{}, lines, _opts), do: {:error, :not_sent, {:invalid, {:lines, lines}}}
+
+  defp capture_flags(opts), do: if(Keyword.get(opts, :escapes, false), do: "-pe", else: "-p")
+
+  defp capture_rows(output), do: output |> String.split("\n") |> drop_last_empty()
 
   defp drop_last_empty(rows) do
     case List.last(rows) do

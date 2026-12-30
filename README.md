@@ -66,7 +66,13 @@ Use the returned pane handle to wait for the exit and read the output.
 {:ok, job} = Tmex.split(pane, ["mix", "test"], direction: :below, percent: 30)
 {:ok, %Tmex.PaneState{status: status}} = Tmex.Wait.dead(job, timeout_ms: 60_000)
 {:ok, screen} = Tmex.capture(job)
+{:ok, earlier_rows} = Tmex.scrollback(job, 100)
 ```
+
+Scrollback returns up to the requested number of rows above the visible
+screen, oldest first. It is limited by the pane's retained history
+(`history-limit` in tmux, normally 2,000 rows). An active alternate screen
+has no scrollback. Use visible capture for what the pane shows now.
 
 ## Why
 
