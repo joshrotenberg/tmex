@@ -52,18 +52,8 @@ defmodule Tmex.Guard do
 
   @doc false
   def conditions(%Pane{} = pane, kind, opts) do
-    {spid, start} = pane.server
-
-    base = [
-      "\#{==:\#{pid}:\#{start_time},#{spid}:#{start}}",
-      "\#{==:\#{pane_id},#{pane.id}}",
-      "\#{==:\#{@tmex_pid},#{pane.pid}}"
-    ]
-
-    write =
-      if kind == :write,
-        do: ["\#{==:\#{pane_pid},#{pane.pid}}", "\#{?pane_dead,0,1}"],
-        else: []
+    base = identity_conditions(pane) ++ ["\#{==:\#{@tmex_pid},#{pane.pid}}"]
+    write = if kind == :write, do: live_conditions(pane), else: []
 
     extra =
       [
@@ -75,6 +65,14 @@ defmodule Tmex.Guard do
       |> Enum.map(&elem(&1, 1))
 
     base ++ write ++ extra
+  end
+
+  defp identity_conditions(%Pane{server: {spid, start}, id: id}) do
+    ["\#{==:\#{pid}:\#{start_time},#{spid}:#{start}}", "\#{==:\#{pane_id},#{id}}"]
+  end
+
+  defp live_conditions(%Pane{pid: pid}) do
+    ["\#{==:\#{pane_pid},#{pid}}", "\#{?pane_dead,0,1}"]
   end
 
   @doc false
@@ -135,6 +133,27 @@ defmodule Tmex.Guard do
     end
   end
 
+  @doc false
+  def pending_commands(%Pane{} = pane, commands) do
+    check = condition(identity_conditions(pane) ++ live_conditions(pane))
+
+    # The placeholder has no @tmex_pid yet. If its live identity differs,
+    # a parse error in if-shell aborts this entire tmux command sequence.
+    # The launch commands stay in argv rather than becoming nested tmux code.
+    [["if-shell", "-t", pane.id, "-F", check, "display-message -p ok", "}"] | commands]
+  end
+
+  @doc false
+  def run_pending(%Pane{} = pane, commands, timeout) do
+    case Cmd.raw(pane, pending_commands(pane, commands), timeout_ms: timeout) do
+      {:ok, %{stdout: "", stderr: "syntax error\n", status: 1}} ->
+        {:error, :not_sent, diagnose(pane, timeout, false)}
+
+      result ->
+        outcome(result, pane, timeout)
+    end
+  end
+
   defp outcome(result, pane, timeout) do
     case result do
       {:ok, %{stdout: "ok\n" <> payload, stderr: "", status: 0}} ->
@@ -172,7 +191,7 @@ defmodule Tmex.Guard do
   end
 
   # Nothing was sent; find out why with a plain read.
-  defp diagnose(pane, timeout) do
+  defp diagnose(pane, timeout, recorded? \\ true) do
     f = Tmex.Format.new(~w(pid start_time pane_id @tmex_pid pane_pid pane_dead pane_in_mode))
     {spid, start} = pane.server
 
@@ -184,7 +203,7 @@ defmodule Tmex.Guard do
       cond do
         {rec["pid"], rec["start_time"]} != {spid, start} -> :server_changed
         rec["pane_id"] != pane.id -> :not_found
-        rec["@tmex_pid"] != Integer.to_string(pane.pid) -> :pid_changed
+        recorded? and rec["@tmex_pid"] != Integer.to_string(pane.pid) -> :pid_changed
         rec["pane_dead"] == "1" -> :dead
         rec["pane_pid"] != Integer.to_string(pane.pid) -> :pid_changed
         rec["pane_in_mode"] == "1" -> :in_mode

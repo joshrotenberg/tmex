@@ -59,11 +59,7 @@ defmodule Tmex do
   def spawn(server, argv, opts), do: spawn(Server.info(server), argv, opts)
 
   defp spawn_spec(info, argv, opts) do
-    cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
-    env = Keyword.get(opts, :env, %{})
-    path = Keyword.get_lazy(opts, :path, fn -> System.get_env("PATH", "/usr/bin:/bin") end)
     size = Keyword.get(opts, :size, info.size)
-    log = Keyword.get(opts, :log)
 
     session =
       opts
@@ -71,15 +67,29 @@ defmodule Tmex do
       |> to_string()
       |> String.replace(".", "+")
 
-    with :ok <- check_argv(argv),
-         :ok <- check_env(env),
-         :ok <- check_path(path),
+    with {:ok, spec} <- program_spec(argv, opts),
          :ok <- check_size(size),
          :ok <- check_session(session),
-         :ok <- check_cwd(cwd),
-         :ok <- check_log(log) do
-      {:ok, %{argv: argv, cwd: cwd, env: env, path: path, size: size, log: log, session: session}}
+         :ok <- check_program_paths(spec) do
+      {:ok, Map.merge(spec, %{size: size, session: session})}
     end
+  end
+
+  defp program_spec(argv, opts) do
+    cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
+    env = Keyword.get(opts, :env, %{})
+    path = Keyword.get_lazy(opts, :path, fn -> System.get_env("PATH", "/usr/bin:/bin") end)
+    log = Keyword.get(opts, :log)
+
+    with :ok <- check_argv(argv),
+         :ok <- check_env(env),
+         :ok <- check_path(path) do
+      {:ok, %{argv: argv, cwd: cwd, env: env, path: path, log: log}}
+    end
+  end
+
+  defp check_program_paths(%{cwd: cwd, log: log}) do
+    with :ok <- check_cwd(cwd), do: check_log(log)
   end
 
   defp check_argv([_ | _] = argv) do
@@ -167,30 +177,13 @@ defmodule Tmex do
   end
 
   defp finish_spawn(info, conn, id, spec, timeout) do
-    envs = Enum.flat_map(Enum.sort(spec.env), fn {k, v} -> ["-e", "#{k}=#{v}"] end)
-
-    pipe =
-      if spec.log, do: [["pipe-pane", "-o", "-t", id, "cat >> " <> sh_quote(spec.log)]], else: []
-
-    cmds =
-      [
-        ["set-option", "-p", "-t", id, "remain-on-exit", "on"],
-        ["set-option", "-p", "-t", id, "remain-on-exit-format", ""],
-        ["set-option", "-w", "-t", id, "window-size", "manual"]
-      ] ++
-        pipe ++
-        [
-          ["respawn-pane", "-k", "-t", id, "-c", spec.cwd] ++
-            envs ++ ["--", "/usr/bin/env", "PATH=" <> spec.path] ++ spec.argv,
-          ["set-option", "-F", "-p", "-t", id, "@tmex_pid", "\#{pane_pid}"],
-          ["display-message", "-p", "-t", id, "\#{pane_pid}"]
-        ]
+    cmds = program_commands(id, spec, [["set-option", "-w", "-t", id, "window-size", "manual"]])
 
     result =
       case Cmd.run(conn, cmds, timeout_ms: timeout) do
         {:ok, out} ->
-          case Integer.parse(String.trim(out)) do
-            {pid, ""} when pid > 0 ->
+          case parse_pane_pid(out) do
+            {:ok, pid} ->
               {:ok,
                %Pane{
                  id: id,
@@ -201,8 +194,8 @@ defmodule Tmex do
                  session: spec.session
                }}
 
-            _ ->
-              {:error, :failed, {:bad_pane_pid, out}}
+            {:error, reason} ->
+              {:error, :failed, reason}
           end
 
         {:error, :timeout} ->
@@ -215,6 +208,133 @@ defmodule Tmex do
     with {:error, _, _} <- result do
       _ = Cmd.run(conn, [["kill-pane", "-t", id]], timeout_ms: timeout)
       result
+    end
+  end
+
+  defp program_commands(id, spec, window_options) do
+    envs = Enum.flat_map(Enum.sort(spec.env), fn {k, v} -> ["-e", "#{k}=#{v}"] end)
+
+    pipe =
+      if spec.log, do: [["pipe-pane", "-o", "-t", id, "cat >> " <> sh_quote(spec.log)]], else: []
+
+    [
+      ["set-option", "-p", "-t", id, "remain-on-exit", "on"],
+      ["set-option", "-p", "-t", id, "remain-on-exit-format", ""]
+    ] ++
+      window_options ++
+      pipe ++
+      [
+        ["respawn-pane", "-k", "-t", id, "-c", spec.cwd] ++
+          envs ++ ["--", "/usr/bin/env", "PATH=" <> spec.path] ++ spec.argv,
+        ["set-option", "-F", "-p", "-t", id, "@tmex_pid", "\#{pane_pid}"],
+        ["display-message", "-p", "-t", id, "\#{pane_pid}"]
+      ]
+  end
+
+  defp parse_pane_pid(output) do
+    case Integer.parse(String.trim(output)) do
+      {pid, ""} when pid > 0 -> {:ok, pid}
+      _ -> {:error, {:bad_pane_pid, output}}
+    end
+  end
+
+  ## Splits
+
+  @doc """
+  Spawn `argv` in a new pane next to a live `anchor` and preserve focus.
+
+  The split shares the anchor's window and keeps its output after exit.
+  The returned handle works with `Tmex.Wait.dead/2` and `capture/2`.
+
+  Options:
+
+    * `:direction` - `:right` (default), `:left`, `:below` or `:above`.
+    * `:percent` - share of the split for the new pane, from 1 to 99.
+      By default tmux divides the space in half.
+    * `:cwd`, `:env`, `:path`, `:log` - as in `spawn/3`.
+    * `:timeout_ms` - per tmux call (default 5000).
+
+  If setup fails, tmex attempts to remove the original placeholder.
+  An indeterminate outcome may leave a pane in the window for inspection.
+  """
+  @spec split(Pane.t(), [String.t()], keyword()) :: {:ok, Pane.t()} | {:error, kind(), term()}
+  def split(%Pane{} = anchor, argv, opts \\ []) do
+    timeout = Keyword.get(opts, :timeout_ms, 5_000)
+
+    with {:ok, spec} <- program_spec(argv, opts),
+         :ok <- check_program_paths(spec),
+         {:ok, direction} <- split_direction(Keyword.get(opts, :direction, :right)),
+         {:ok, size} <- split_size(Keyword.get(opts, :percent)),
+         :ok <- check_split_timeout(timeout),
+         :ok <- check_split_launch(anchor, spec) do
+      create_split(anchor, direction ++ size, spec, timeout)
+    else
+      {:error, {:invalid, _} = reason} -> {:error, :not_sent, reason}
+      {:error, reason} -> {:error, :not_sent, {:invalid, reason}}
+    end
+  end
+
+  defp split_direction(:right), do: {:ok, ["-h"]}
+  defp split_direction(:left), do: {:ok, ["-h", "-b"]}
+  defp split_direction(:below), do: {:ok, ["-v"]}
+  defp split_direction(:above), do: {:ok, ["-v", "-b"]}
+  defp split_direction(direction), do: {:error, {:direction, direction}}
+
+  defp split_size(nil), do: {:ok, []}
+  defp split_size(pct) when pct in 1..99, do: {:ok, ["-l", "#{pct}%"]}
+  defp split_size(pct), do: {:error, {:percent, pct}}
+
+  defp check_split_timeout(ms) when is_integer(ms) and ms > 0, do: :ok
+  defp check_split_timeout(ms), do: {:error, {:timeout_ms, ms}}
+
+  defp check_split_launch(anchor, spec) do
+    # Reserve room for the widest tmux pane ID (unsigned int) and POSIX pid.
+    sample = %{anchor | id: "%4294967295", pid: 2_147_483_647}
+    commands = Guard.pending_commands(sample, program_commands(sample.id, spec, []))
+
+    with {:ok, _} <- Cmd.build(sample, commands, []), do: :ok
+  end
+
+  defp create_split(anchor, flags, spec, timeout) do
+    f = Format.new(~w(pane_id pane_pid session_name))
+
+    inner =
+      Enum.join(["split-window", "-d", "-t", anchor.id | flags], " ") <>
+        " -P -F " <> Guard.quote_format(f.format) <> " -- " <> @placeholder
+
+    with {:ok, out} <- Guard.run(anchor, inner, :write, timeout_ms: timeout),
+         {:ok, placeholder} <- split_receipt(anchor, f, out) do
+      launch_split(placeholder, spec, timeout)
+    end
+  end
+
+  defp split_receipt(anchor, f, output) do
+    with {:ok, %{"pane_id" => id, "pane_pid" => raw_pid, "session_name" => session}} <-
+           Format.parse_one(f, output),
+         true <- Pane.valid_id?(id),
+         {:ok, pid} <- parse_pane_pid(raw_pid) do
+      {:ok, %{anchor | id: id, pid: pid, session: session}}
+    else
+      _ -> {:error, :indeterminate, {:split_receipt, output}}
+    end
+  end
+
+  defp launch_split(pane, spec, timeout) do
+    commands = program_commands(pane.id, spec, [])
+
+    case Guard.run_pending(pane, commands, timeout) do
+      {:ok, out} ->
+        case parse_pane_pid(out) do
+          {:ok, pid} -> {:ok, %{pane | pid: pid}}
+          {:error, reason} -> {:error, :indeterminate, reason}
+        end
+
+      {:error, :indeterminate, _} = error ->
+        error
+
+      {:error, _, reason} ->
+        _ = Guard.run_pending(pane, [["kill-pane", "-t", pane.id]], timeout)
+        {:error, :failed, reason}
     end
   end
 

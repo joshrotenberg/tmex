@@ -56,7 +56,7 @@ defmodule Tmex.UnitTest do
 
     test "escapes a trailing semicolon" do
       assert {:ok, argv} = Cmd.build(@conn, [["send", "x;"]], [])
-      assert List.last(argv) == "x\;"
+      assert List.last(argv) == "x\\;"
     end
 
     test "rejects NUL and oversized command lines" do

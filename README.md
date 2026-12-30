@@ -57,6 +57,17 @@ Tmex.attach_command(pane)
 :ok = Tmex.kill(pane)
 ```
 
+## Run a job beside an existing pane
+
+Start a program in the anchor pane's window and leave focus where it was.
+Use the returned pane handle to wait for the exit and read the output.
+
+```elixir
+{:ok, job} = Tmex.split(pane, ["mix", "test"], direction: :below, percent: 30)
+{:ok, %Tmex.PaneState{status: status}} = Tmex.Wait.dead(job, timeout_ms: 60_000)
+{:ok, screen} = Tmex.capture(job)
+```
+
 ## Why
 
 Scripting tmux looks easy until a program depends on it. The failures are
