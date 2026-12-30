@@ -749,30 +749,63 @@ defmodule Tmex do
   end
 
   @doc """
-  A complete shell command that attaches a person to the pane's session,
-  with the socket spelled out and `TMUX` cleared. `nil` if any part holds
-  control or bidi characters.
+  Build a shell command that attaches to the pane's session with its socket
+  spelled out and `TMUX` cleared. Pass `:readonly` to attach read-only.
+
+  The default `target: :session` opens the current pane of the session.
+  Use `target: :pane` to select the exact live pane. This changes shared
+  focus, even for a read-only attach. The command checks the pane identity
+  and refuses if a writable client is attached to its session. For a
+  window linked into multiple sessions, it checks the entire server.
+
+  A refused pane attach exits nonzero. Returns `nil` for an invalid target
+  or unsafe command text.
   """
   @spec attach_command(Pane.t(), keyword()) :: String.t() | nil
   def attach_command(%Pane{} = pane, opts \\ []) do
-    parts = [pane.tmux, pane.socket, pane.session]
+    readonly = if Keyword.get(opts, :readonly, false), do: " -r", else: ""
+    target = Keyword.get(opts, :target, :session)
 
-    if Enum.any?(parts, &unsafe_display?/1) do
-      nil
+    with false <- Enum.any?([pane.tmux, pane.socket], &unsafe_display?/1),
+         command when is_binary(command) <- attach_suffix(pane, target, readonly) do
+      "env -u TMUX #{sh_quote(pane.tmux)} -S #{sh_quote(pane.socket)} " <> command
     else
-      ro = if Keyword.get(opts, :readonly, false), do: " -r", else: ""
-
-      "env -u TMUX #{sh_quote(pane.tmux)} -S #{sh_quote(pane.socket)} attach#{ro} -t " <>
-        sh_quote("=" <> pane.session)
+      _ -> nil
     end
   end
 
+  defp attach_suffix(pane, :session, readonly) do
+    unless unsafe_display?(pane.session) do
+      "attach#{readonly} -t " <> sh_quote("=" <> pane.session)
+    end
+  end
+
+  defp attach_suffix(%Pane{server: {server_pid, started}, pid: pid} = pane, :pane, readonly)
+       when is_integer(pid) and pid > 0 do
+    if Pane.valid_id?(pane.id) and decimal?(server_pid) and decimal?(started) do
+      # A linked window shares its active pane across sessions.
+      server_writers = ~S(#{L:#{?#{&&:#{!=:#{client_session},},#{?client_readonly,0,1}},W,}})
+      writers = "\#{?window_linked,#{server_writers},#{Guard.writable_clients()}}"
+      checks = Guard.conditions(pane, :write, refuse_in_mode: false)
+      condition = Guard.condition(checks ++ ["\#{?#{writers},0,1}"])
+      attach = "attach#{readonly} -t #{pane.id}"
+      refused = "display-message -p tmex-pane-attach-refused ; run-shell 'exit 1'"
+
+      "-N if-shell -t #{sh_quote(pane.id)} -F #{sh_quote(condition)} " <>
+        "#{sh_quote(attach)} #{sh_quote(refused)}"
+    end
+  end
+
+  defp attach_suffix(_pane, _target, _readonly), do: nil
+
+  defp decimal?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9]+\z/, value)
+
   defp unsafe_display?(s) do
-    String.match?(
-      s,
-      ~r/[\x00-\x1f\x7f\x{80}-\x{9f}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u
-    ) or
-      not String.valid?(s)
+    not is_binary(s) or not String.valid?(s) or
+      String.match?(
+        s,
+        ~r/[\x00-\x1f\x7f\x{80}-\x{9f}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u
+      )
   end
 
   ## Lifecycle
