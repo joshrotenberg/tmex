@@ -109,7 +109,7 @@ defmodule Tmex.Transport.Cmd do
   # end yields a literal ";".
   defp escape(arg) do
     if String.ends_with?(arg, ";"),
-      do: binary_part(arg, 0, byte_size(arg) - 1) <> "\;",
+      do: binary_part(arg, 0, byte_size(arg) - 1) <> "\\;",
       else: arg
   end
 end
