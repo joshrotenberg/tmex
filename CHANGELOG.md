@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.2](https://github.com/joshrotenberg/tmex/compare/v0.1.1...v0.1.2) (2026-12-30)
+
+
+### Features
+
+* add bounded scrollback capture ([e9fcdd9](https://github.com/joshrotenberg/tmex/commit/e9fcdd9e96d260c681538dd8597aca35d82a86cd))
+* add guarded background splits ([079dd05](https://github.com/joshrotenberg/tmex/commit/079dd0545927a44fe0f9371da364f8479d9bc92f))
+* add guarded pane-targeted attach ([45cc14a](https://github.com/joshrotenberg/tmex/commit/45cc14a6c8d68a6d931fa63cb30224ec361fb7be))
+
 ## [0.1.1](https://github.com/joshrotenberg/tmex/compare/v0.1.0...v0.1.1) (2026-12-19)
 
 
