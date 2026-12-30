@@ -271,7 +271,7 @@ defmodule Tmex.PaneTest do
       assert Tmex.attach_command(pane, target: :window) == nil
     end
 
-    test "pane attach selects the split in a real read-only client", %{server: s} do
+    test "pane attach reveals and selects a split in a real read-only client", %{server: s} do
       {:ok, anchor} = Tmex.spawn(s, ["sleep", "30"])
       {:ok, pane} = Tmex.split(anchor, ["sleep", "30"])
       {:ok, other} = Tmex.spawn(s, ["sleep", "30"])
@@ -281,6 +281,7 @@ defmodule Tmex.PaneTest do
       try do
         assert {:ok, [%Tmex.Client{readonly?: true}]} = wait_clients(anchor, 1)
         assert {:ok, [%Tmex.Client{readonly?: false}]} = wait_clients(other, 1)
+        assert {:ok, ""} = Cmd.run(anchor, [["resize-pane", "-Z", "-t", anchor.id]])
         assert active_pane(anchor) == anchor.id
         command = Tmex.attach_command(pane, target: :pane, readonly: true)
 
@@ -292,6 +293,11 @@ defmodule Tmex.PaneTest do
                  )
 
         assert active_pane(anchor) == pane.id
+
+        assert {:ok, "0\n"} =
+                 Cmd.run(pane, [
+                   ["display-message", "-p", "-t", pane.id, "\#{window_zoomed_flag}"]
+                 ])
       after
         Forcola.Duplex.close(ro)
         Forcola.Duplex.close(rw)

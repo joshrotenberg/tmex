@@ -756,7 +756,9 @@ defmodule Tmex do
   Use `target: :pane` to select the exact live pane. This changes shared
   focus, even for a read-only attach. The command checks the pane identity
   and refuses if a writable client is attached to its session. For a
-  window linked into multiple sessions, it checks the entire server.
+  window linked into multiple sessions, it checks the entire server. It may
+  unzoom the window to reveal the pane and refuses if a different modal pane
+  holds focus.
 
   A refused pane attach exits nonzero. Returns `nil` for an invalid target
   or unsafe command text.
@@ -787,8 +789,9 @@ defmodule Tmex do
       server_writers = ~S(#{L:#{?#{&&:#{!=:#{client_session},},#{?client_readonly,0,1}},W,}})
       writers = "\#{?window_linked,#{server_writers},#{Guard.writable_clients()}}"
       checks = Guard.conditions(pane, :write, refuse_in_mode: false)
-      condition = Guard.condition(checks ++ ["\#{?#{writers},0,1}"])
-      attach = "attach#{readonly} -t #{pane.id}"
+      modal_allows_focus = ~S(#{?window_modal_pane,#{==:#{window_modal_pane},#{pane_id}},1})
+      condition = Guard.condition(checks ++ ["\#{?#{writers},0,1}", modal_allows_focus])
+      attach = "select-pane -t #{pane.id} ; attach#{readonly} -t #{pane.id}"
       refused = "display-message -p tmex-pane-attach-refused ; run-shell 'exit 1'"
 
       "-N if-shell -t #{sh_quote(pane.id)} -F #{sh_quote(condition)} " <>
