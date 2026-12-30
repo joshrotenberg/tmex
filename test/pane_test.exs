@@ -265,6 +265,88 @@ defmodule Tmex.PaneTest do
       assert cmd == "env -u TMUX '#{pane.tmux}' -S '#{pane.socket}' attach -t '=agent-1'"
       assert Tmex.attach_command(%{pane | session: "x\e]0;y"}) == nil
       assert Tmex.attach_command(%{pane | session: "x\u{202E}y"}) == nil
+      assert Tmex.attach_command(%{pane | socket: <<255>>}, target: :pane) == nil
+      assert Tmex.attach_command(%{pane | id: "%0; bad"}, target: :pane) == nil
+      assert Tmex.attach_command(%{pane | server: {"1,1}", "1"}}, target: :pane) == nil
+      assert Tmex.attach_command(pane, target: :window) == nil
+    end
+
+    test "pane attach reveals and selects a split in a real read-only client", %{server: s} do
+      {:ok, anchor} = Tmex.spawn(s, ["sleep", "30"])
+      {:ok, pane} = Tmex.split(anchor, ["sleep", "30"])
+      {:ok, other} = Tmex.spawn(s, ["sleep", "30"])
+      ro = attach_control(anchor, ["-r"])
+      rw = attach_control(other, [])
+
+      try do
+        assert {:ok, [%Tmex.Client{readonly?: true}]} = wait_clients(anchor, 1)
+        assert {:ok, [%Tmex.Client{readonly?: false}]} = wait_clients(other, 1)
+        assert {:ok, ""} = Cmd.run(anchor, [["resize-pane", "-Z", "-t", anchor.id]])
+        assert active_pane(anchor) == anchor.id
+        command = Tmex.attach_command(pane, target: :pane, readonly: true)
+
+        assert {"", 0} =
+                 System.cmd(
+                   "python3",
+                   [fixture("check_pane_attach.py"), pane.tmux, pane.socket, pane.id, command],
+                   stderr_to_stdout: true
+                 )
+
+        assert active_pane(anchor) == pane.id
+
+        assert {:ok, "0\n"} =
+                 Cmd.run(pane, [
+                   ["display-message", "-p", "-t", pane.id, "\#{window_zoomed_flag}"]
+                 ])
+      after
+        Forcola.Duplex.close(ro)
+        Forcola.Duplex.close(rw)
+      end
+    end
+
+    test "pane attach refuses a writable client in the same session", %{server: s} do
+      {:ok, anchor} = Tmex.spawn(s, ["sleep", "30"])
+      {:ok, pane} = Tmex.split(anchor, ["sleep", "30"])
+      command = Tmex.attach_command(pane, target: :pane, readonly: true)
+      rw = attach_control(anchor, [])
+
+      try do
+        assert {:ok, [%Tmex.Client{readonly?: false}]} = wait_clients(anchor, 1)
+        assert_attach_refused(command)
+        assert active_pane(anchor) == anchor.id
+      after
+        Forcola.Duplex.close(rw)
+      end
+    end
+
+    test "pane attach protects clients in linked sessions", %{server: s} do
+      {:ok, anchor} = Tmex.spawn(s, ["sleep", "30"])
+      {:ok, pane} = Tmex.split(anchor, ["sleep", "30"])
+      {:ok, other} = Tmex.spawn(s, ["sleep", "30"], session: "0")
+
+      {:ok, window} =
+        Cmd.run(anchor, [["display-message", "-p", "-t", anchor.id, "\#{window_id}"]])
+
+      {:ok, ""} = Cmd.run(other, [["link-window", "-s", String.trim(window), "-t", "0:"]])
+      rw = attach_control(other, [])
+
+      try do
+        assert {:ok, [%Tmex.Client{readonly?: false}]} = wait_clients(other, 1)
+        assert_attach_refused(Tmex.attach_command(pane, target: :pane))
+        assert active_pane(anchor) == anchor.id
+      after
+        Forcola.Duplex.close(rw)
+      end
+    end
+
+    test "a pane attach command refuses a respawned process", %{server: s} do
+      {:ok, anchor} = Tmex.spawn(s, ["sleep", "30"])
+      {:ok, pane} = Tmex.split(anchor, ["sleep", "30"])
+      command = Tmex.attach_command(pane, target: :pane)
+      assert {:ok, ""} = Cmd.run(pane, [["respawn-pane", "-k", "-t", pane.id, "sleep", "30"]])
+
+      assert_attach_refused(command)
+      assert active_pane(anchor) == anchor.id
     end
   end
 
@@ -283,6 +365,17 @@ defmodule Tmex.PaneTest do
   end
 
   defp count_rows(screen, text), do: Enum.count(screen.rows, &String.contains?(&1, text))
+
+  defp active_pane(pane) do
+    active_id = ~S(#{?pane_active,#{pane_id},})
+    {:ok, output} = Cmd.run(pane, [["list-panes", "-t", pane.id, "-F", active_id]])
+    String.trim(output)
+  end
+
+  defp assert_attach_refused(command) do
+    assert {output, 1} = System.cmd("/bin/sh", ["-c", "exec " <> command], stderr_to_stdout: true)
+    assert output =~ "tmex-pane-attach-refused"
+  end
 
   defp wait_clients(pane, n, tries \\ 100) do
     case Tmex.clients(pane) do

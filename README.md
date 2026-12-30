@@ -74,6 +74,11 @@ screen, oldest first. It is limited by the pane's retained history
 (`history-limit` in tmux, normally 2,000 rows). An active alternate screen
 has no scrollback. Use visible capture for what the pane shows now.
 
+Pass `target: :pane` to focus a live pane when attaching to a split window.
+For a read-only attach, use `Tmex.attach_command(pane, target: :pane, readonly: true)`.
+Pane targeting changes shared focus. The command checks the pane's
+identity and refuses if a writable client could be affected.
+
 ## Why
 
 Scripting tmux looks easy until a program depends on it. The failures are
